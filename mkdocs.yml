@@ -1,0 +1,57 @@
+site_name: Lauren Logging
+site_description: Configurable logging module for the Lauren web framework — pluggable backends, processor pipelines, and contextvars-based binding.
+site_author: Lauren Framework Team
+repo_url: https://github.com/your-org/lauren-logging
+repo_name: lauren-logging
+copyright: Copyright &copy; 2026 Lauren Framework Team
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: deep purple
+      accent: indigo
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: deep purple
+      accent: indigo
+      toggle:
+        icon: material/weather-night
+        name: Switch to light mode
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.tabs
+    - navigation.tabs.sticky
+    - navigation.sections
+    - navigation.expand
+    - search.highlight
+    - search.suggest
+    - content.code.copy
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.details
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Getting Started: getting-started.md
+  - Backends: backends.md
+  - Processors: processors.md
+  - Context Binding: context.md
+  - Request Logging: request-logging.md
+  - API Reference: reference.md

@@ -1,0 +1,81 @@
+[build-system]
+requires = ["setuptools>=61.0", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lauren-logging"
+dynamic = ["version"]
+description = "Configurable logging module for the lauren web framework with pluggable backends, processor pipelines, contextvars-based binding, and request-logging middleware."
+readme = "README.md"
+requires-python = ">=3.11"
+authors = [{name = "Platform Engineering Team"}]
+license = {text = "MIT"}
+keywords = ["lauren", "logging", "structlog", "nestjs", "module", "contextvars", "opentelemetry"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: AsyncIO",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Logging",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Typing :: Typed",
+]
+dependencies = [
+    "lauren>=1.0.0",
+]
+
+[project.optional-dependencies]
+structlog = ["structlog>=24.0"]
+otel = ["opentelemetry-api>=1.20"]
+all = ["structlog>=24.0", "opentelemetry-api>=1.20"]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "structlog>=24.0",
+    "opentelemetry-api>=1.20",
+    "opentelemetry-sdk>=1.20",
+]
+
+[project.urls]
+Source = "https://github.com/your-org/lauren-logging"
+Changelog = "https://github.com/your-org/lauren-logging/blob/main/CHANGELOG.md"
+
+[tool.setuptools_scm]
+fallback_version = "0.2.0"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["lauren_logging*"]
+
+[tool.setuptools.package-data]
+lauren_logging = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-m 'not benchmark'"
+filterwarnings = [
+    "ignore::pytest.PytestDeprecationWarning",
+]
+
+markers = [
+    "benchmark: mark a test as a benchmark (excluded from default run)",
+]
+
+[tool.ruff.lint]
+ignore = ["E741"]
+
+[tool.uv.sources]
+lauren = { path = "../lauren-framework", editable = true }
+
+[dependency-groups]
+dev = [
+    "nox>=2026.4.10",
+    "ruff>=0.6",
+]
