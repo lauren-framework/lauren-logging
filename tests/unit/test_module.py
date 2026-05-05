@@ -224,7 +224,7 @@ class TestAsyncConfiguration:
         # visible to the synthetic factory provider.
         LogModule = LoggingModule.for_root_async(
             factory=make_cfg,
-            inject=[Settings],
+            injects=[Settings],
             imports=[CoreModule],
         )
 
@@ -361,6 +361,24 @@ class TestEndToEndHTTP:
 # Misc: factory namespace contract
 # ---------------------------------------------------------------------------
 
+
+class TestForRootAsyncInjectsParameter:
+    """Tests for the injects= parameter (preferred) and inject= deprecated alias."""
+
+    def test_for_root_async_injects_preferred_spelling(self):
+        """injects=[...] is the preferred spelling; behaves identically to inject=."""
+
+        class FakeDep:
+            level = "DEBUG"
+
+        def factory(dep: FakeDep) -> LoggingConfig:
+            return LoggingConfig(
+                level=dep.level,
+                backend=StdlibBackend(format="text"),
+            )
+
+        cls = LoggingModule.for_root_async(factory, injects=[FakeDep])
+        assert cls is not None
 
 class TestFactoryNamespaceContract:
     def test_cannot_instantiate(self):

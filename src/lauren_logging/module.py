@@ -129,13 +129,13 @@ class LoggingModule:
         cls,
         factory: Callable[..., LoggingConfig | Any],
         *,
-        inject: Iterable[type] | None = None,
+        injects: Iterable[type] | None = None,
         imports: Iterable[type] | None = None,
     ) -> type:
         """Build the config from injected dependencies (NestJS ``forRootAsync``).
 
         ``factory`` is invoked at startup with the dependencies named
-        in ``inject``, in the order they appear there. It MUST return
+        in ``injects``, in the order they appear there. It MUST return
         a :class:`LoggingConfig`. ``async`` factories are awaited.
 
         Typical use case: read the level / backend choice from an
@@ -160,7 +160,7 @@ class LoggingModule:
 
             LogModule = LoggingModule.for_root_async(
                 factory=make_log_config,
-                inject=[Settings],
+                injects=[Settings],
                 imports=[CoreModule],   # <- makes Settings visible
             )
 
@@ -176,7 +176,7 @@ class LoggingModule:
                 f"LoggingModule.for_root_async expects a callable factory, "
                 f"got {type(factory).__name__}"
             )
-        inject_list: list[type] = list(inject or [])
+        inject_list: list[type] = list(injects or [])
 
         # We need a function provider whose *signature* reflects the
         # inject list, because lauren's DI container calls factories

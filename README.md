@@ -189,7 +189,7 @@ def make_logging_cfg(settings: Settings) -> LoggingConfig:
 
 LogModule = LoggingModule.for_root_async(
     factory=make_logging_cfg,
-    inject=[Settings],
+    injects=[Settings],
 )
 
 
