@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 
 from lauren_logging import (
-    InMemoryBackend,
     LoggingConfig,
     LogLevel,
     NullBackend,

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Iterable
 
-from . import Backend, LogRecord
+from . import LogRecord
 from ..levels import LogLevel
 
 
@@ -43,11 +43,7 @@ class InMemoryBackend:
     # ------------------------------------------------------------------
 
     def messages(self, *, level: LogLevel | None = None) -> list[str]:
-        return [
-            r.message
-            for r in self.records
-            if level is None or r.level == level
-        ]
+        return [r.message for r in self.records if level is None or r.level == level]
 
     def find(self, substring: str) -> list[LogRecord]:
         return [r for r in self.records if substring in r.message]

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import Backend, LogRecord
+from . import LogRecord
 from ..levels import LogLevel
 
 

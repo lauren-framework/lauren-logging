@@ -109,9 +109,7 @@ class LoggingService:
             raise ValueError(
                 "LoggingService.getChild(suffix) requires a non-empty string"
             )
-        return BoundLogger(
-            _owner=self, _tags={}, _name=f"{self._name}.{suffix}"
-        )
+        return BoundLogger(_owner=self, _tags={}, _name=f"{self._name}.{suffix}")
 
     def debug(self, message: str, **extra: Any) -> None:
         self._emit(LogLevel.DEBUG, message, extra, exc=None)
@@ -295,9 +293,7 @@ class BoundLogger:
 
     def getChild(self, suffix: str) -> "BoundLogger":
         if not isinstance(suffix, str) or not suffix:
-            raise ValueError(
-                "BoundLogger.getChild(suffix) requires a non-empty string"
-            )
+            raise ValueError("BoundLogger.getChild(suffix) requires a non-empty string")
         return BoundLogger(
             _owner=self._owner,
             _tags=dict(self._tags),
@@ -306,28 +302,44 @@ class BoundLogger:
 
     def debug(self, message: str, **extra: Any) -> None:
         self._owner._emit(
-            LogLevel.DEBUG, message, extra, exc=None,
-            bound_tags=self._tags, logger_name=self._name,
+            LogLevel.DEBUG,
+            message,
+            extra,
+            exc=None,
+            bound_tags=self._tags,
+            logger_name=self._name,
         )
 
     def verbose(self, message: str, **extra: Any) -> None:
         self._owner._emit(
-            LogLevel.VERBOSE, message, extra, exc=None,
-            bound_tags=self._tags, logger_name=self._name,
+            LogLevel.VERBOSE,
+            message,
+            extra,
+            exc=None,
+            bound_tags=self._tags,
+            logger_name=self._name,
         )
 
     def info(self, message: str, **extra: Any) -> None:
         self._owner._emit(
-            LogLevel.INFO, message, extra, exc=None,
-            bound_tags=self._tags, logger_name=self._name,
+            LogLevel.INFO,
+            message,
+            extra,
+            exc=None,
+            bound_tags=self._tags,
+            logger_name=self._name,
         )
 
     log = info
 
     def warn(self, message: str, **extra: Any) -> None:
         self._owner._emit(
-            LogLevel.WARN, message, extra, exc=None,
-            bound_tags=self._tags, logger_name=self._name,
+            LogLevel.WARN,
+            message,
+            extra,
+            exc=None,
+            bound_tags=self._tags,
+            logger_name=self._name,
         )
 
     warning = warn
@@ -340,8 +352,12 @@ class BoundLogger:
         **extra: Any,
     ) -> None:
         self._owner._emit(
-            LogLevel.ERROR, message, extra, exc=exc,
-            bound_tags=self._tags, logger_name=self._name,
+            LogLevel.ERROR,
+            message,
+            extra,
+            exc=exc,
+            bound_tags=self._tags,
+            logger_name=self._name,
         )
 
     def critical(
@@ -352,14 +368,20 @@ class BoundLogger:
         **extra: Any,
     ) -> None:
         self._owner._emit(
-            LogLevel.CRITICAL, message, extra, exc=exc,
-            bound_tags=self._tags, logger_name=self._name,
+            LogLevel.CRITICAL,
+            message,
+            extra,
+            exc=exc,
+            bound_tags=self._tags,
+            logger_name=self._name,
         )
 
     def exception(self, message: str, **extra: Any) -> None:
         exc_type, exc_value, _ = sys.exc_info()
         self._owner._emit(
-            LogLevel.ERROR, message, extra,
+            LogLevel.ERROR,
+            message,
+            extra,
             exc=exc_value if exc_type is not None else None,
             bound_tags=self._tags,
             logger_name=self._name,

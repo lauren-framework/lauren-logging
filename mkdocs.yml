@@ -1,8 +1,8 @@
 site_name: Lauren Logging
 site_description: Configurable logging module for the Lauren web framework — pluggable backends, processor pipelines, and contextvars-based binding.
 site_author: Lauren Framework Team
-repo_url: https://github.com/your-org/lauren-logging
-repo_name: lauren-logging
+repo_url: https://github.com/lauren-framework/lauren-logging
+repo_name: lauren-framework/lauren-logging
 copyright: Copyright &copy; 2026 Lauren Framework Team
 
 theme:

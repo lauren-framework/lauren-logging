@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import io
 import json
-import os
 import time
-from pathlib import Path
 
 import pytest
 
@@ -184,14 +182,11 @@ class TestQueueBackend:
             for i in range(5):
                 q.emit(_record(f"r{i}"))
             assert q.flush(timeout=2.0)
-            assert [r.message for r in sink.records] == [
-                "r0", "r1", "r2", "r3", "r4"
-            ]
+            assert [r.message for r in sink.records] == ["r0", "r1", "r2", "r3", "r4"]
         finally:
             q.close()
 
     def test_drop_on_full(self, capsys):
-        sink = InMemoryBackend()
         # Tiny queue + slow sink to force overflow.
 
         class SlowSink:

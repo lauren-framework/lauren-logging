@@ -17,7 +17,7 @@ import logging
 import sys
 from typing import Any, TextIO
 
-from . import Backend, LogRecord
+from . import LogRecord
 from ..levels import LogLevel
 
 
@@ -65,6 +65,13 @@ class StdlibBackend:
             )
         self._format = format
         self._stream = stream or sys.stderr
+        # Remember whether the caller pinned a specific destination. When
+        # they did, an explicit ``stream=`` is a direct instruction to
+        # write there, so we always attach our handler — even if the named
+        # logger already has handlers (e.g. pytest's capture handlers).
+        # When the stream is left at the default (stderr), we defer to any
+        # operator-installed handlers on the logger instead.
+        self._explicit_stream = stream is not None
         self._attach_default_handler = attach_default_handler
         # Cache loggers per name so we don't re-walk the stdlib hierarchy
         # for every emit \u2014 the cost is small but unnecessary.
@@ -86,7 +93,9 @@ class StdlibBackend:
         # logging configuration should pass
         # ``attach_default_handler=False`` and configure the named
         # logger themselves — the documented escape hatch.
-        if self._attach_default_handler and not logger.handlers:
+        if self._attach_default_handler and (
+            self._explicit_stream or not logger.handlers
+        ):
             handler = logging.StreamHandler(self._stream)
             handler.setFormatter(self._build_formatter())
             logger.addHandler(handler)
@@ -149,14 +158,12 @@ class _JsonFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:  # noqa: D401
         import json
 
-        payload: dict[str, Any] = {
-            "ts": getattr(record, "_lauren_ts", None).isoformat()
-            if getattr(record, "_lauren_ts", None)
-            else self.formatTime(record),
-            "level": record.levelname.lower(),
-            "logger": record.name,
-            "message": record.getMessage(),
-        }
+        payload: dict[str, Any] = {}
+        ts = getattr(record, "_lauren_ts", None)
+        payload["ts"] = ts.isoformat() if ts is not None else self.formatTime(record)
+        payload["level"] = record.levelname.lower()
+        payload["logger"] = record.name
+        payload["message"] = record.getMessage()
         extras = getattr(record, "_payload", None) or {}
         for k, v in extras.items():
             # Avoid clobbering reserved keys.

@@ -8,8 +8,6 @@ DI-integration story is covered in ``test_module.py``.
 
 from __future__ import annotations
 
-import io
-import sys
 
 import pytest
 

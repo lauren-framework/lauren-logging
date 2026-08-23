@@ -25,7 +25,7 @@ small files and ship as regular Python functions or classes.
 
 from __future__ import annotations
 
-from typing import Any, Callable, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 from ..backends import LogRecord
 
@@ -56,10 +56,11 @@ from .timestamp import TimestampProcessor  # noqa: E402
 # ``from lauren_logging.processors import *`` (or even importing the
 # submodule for unrelated reasons) to drag opentelemetry into a stdlib-
 # only deployment.
+OpenTelemetryProcessor: type[Processor] | None
 try:
-    from .otel import OpenTelemetryProcessor  # noqa: F401
+    from .otel import OpenTelemetryProcessor  # type: ignore[assignment]
 except ImportError:  # pragma: no cover - exercised in the otel test path
-    OpenTelemetryProcessor = None  # type: ignore[assignment]
+    OpenTelemetryProcessor = None
 
 
 __all__ = [

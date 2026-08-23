@@ -18,7 +18,7 @@ import sys
 import threading
 from typing import Any, TextIO
 
-from . import Backend, LogRecord
+from . import LogRecord
 from ..levels import LogLevel
 
 
@@ -29,12 +29,12 @@ _RESET = "\033[0m"
 _DIM = "\033[2m"
 _BOLD = "\033[1m"
 _LEVEL_COLOUR = {
-    LogLevel.DEBUG: "\033[36m",      # cyan
-    LogLevel.VERBOSE: "\033[36m",    # cyan
-    LogLevel.INFO: "\033[32m",       # green
-    LogLevel.WARN: "\033[33m",       # yellow
-    LogLevel.ERROR: "\033[31m",      # red
-    LogLevel.CRITICAL: "\033[1;31m", # bold red
+    LogLevel.DEBUG: "\033[36m",  # cyan
+    LogLevel.VERBOSE: "\033[36m",  # cyan
+    LogLevel.INFO: "\033[32m",  # green
+    LogLevel.WARN: "\033[33m",  # yellow
+    LogLevel.ERROR: "\033[31m",  # red
+    LogLevel.CRITICAL: "\033[1;31m",  # bold red
 }
 
 

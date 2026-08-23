@@ -80,6 +80,7 @@ class TestExceptionInfo:
         except KeyError as e:
             ei = ExceptionInfo.from_exception(e)
         import json
+
         # Must serialise without errors and exclude the live exception.
         s = json.dumps(ei.to_dict())
         d = json.loads(s)

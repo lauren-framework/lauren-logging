@@ -39,11 +39,28 @@ DIST_DIR = ROOT / "dist"
 BUILD_DIR = ROOT / "build"
 DOCS_REQUIREMENTS = ROOT / "docs-requirements.txt"
 
+# Optional local checkout of the framework, used only when it exists.  CI and
+# ordinary users resolve ``lauren>=1.0.0`` from PyPI (declared in
+# ``pyproject.toml``); the editable install below is purely a developer
+# convenience for working against an un-released framework checkout.
+FRAMEWORK_SRC = ROOT.parent / "lauren-framework"
+
+
+def _install_framework(session: nox.Session) -> None:
+    """Editable-install a sibling ``lauren-framework`` checkout when present.
+
+    Skipped when the sibling directory does not exist so the sessions keep
+    working in CI and for users without the framework checkout.
+    """
+    if FRAMEWORK_SRC.exists():
+        session.install("-e", str(FRAMEWORK_SRC))
+
+
 # ---------------------------------------------------------------------------
 # Nox global configuration
 # ---------------------------------------------------------------------------
 PRIMARY_PYTHON = os.environ.get("LAUREN_LOGGING_PRIMARY_PYTHON", "3.12")
-SUPPORTED_PYTHONS = ["3.11", "3.12", "3.13"]
+SUPPORTED_PYTHONS = ["3.11", "3.12", "3.13", "3.14"]
 
 nox.options.sessions = ["lint", "tests", "typecheck"]
 nox.options.reuse_existing_virtualenvs = True
@@ -56,12 +73,9 @@ nox.options.stop_on_first_error = False
 # ---------------------------------------------------------------------------
 @nox.session(python=SUPPORTED_PYTHONS)
 def tests(session: nox.Session) -> None:
-    """Run the full test suite."""
+    """Run the full test suite (unit + integration)."""
     session.install("-e", ".[dev]")
-    session.install(
-        "-e",
-        str(ROOT.parent / "lauren-framework"),
-    )
+    _install_framework(session)
     args = session.posargs or ["-q", "--ignore=tests/benchmarks"]
     session.run("pytest", *args)
 
@@ -70,7 +84,7 @@ def tests(session: nox.Session) -> None:
 def tests_unit(session: nox.Session) -> None:
     """Run only unit tests under tests/unit/."""
     session.install("-e", ".[dev]")
-    session.install("-e", str(ROOT.parent / "lauren-framework"))
+    _install_framework(session)
     args = session.posargs or ["-q"]
     session.run("pytest", str(TESTS_DIR / "unit"), *args)
 
@@ -79,7 +93,7 @@ def tests_unit(session: nox.Session) -> None:
 def tests_integration(session: nox.Session) -> None:
     """Run only integration tests under tests/integration/."""
     session.install("-e", ".[dev]")
-    session.install("-e", str(ROOT.parent / "lauren-framework"))
+    _install_framework(session)
     args = session.posargs or ["-q"]
     session.run("pytest", str(TESTS_DIR / "integration"), *args)
 
@@ -93,27 +107,30 @@ def benchmark(session: nox.Session) -> None:
         nox -s benchmark
     """
     session.install("-e", ".[dev]", "pytest-benchmark>=4.0")
-    session.install("-e", str(ROOT.parent / "lauren-framework"))
+    _install_framework(session)
     args = session.posargs or [str(TESTS_DIR / "benchmarks"), "-v"]
     session.run("pytest", *args)
 
 
 @nox.session(python=PRIMARY_PYTHON)
 def coverage(session: nox.Session) -> None:
-    """Run tests under coverage and print a terminal summary."""
+    """Run the full test suite under coverage and enforce the coverage gate.
+
+    The >90% threshold and branch measurement come from ``[tool.coverage]``
+    in ``pyproject.toml`` (``fail_under = 90``), so a single source of truth
+    drives both local runs and CI.
+    """
     session.install("-e", ".[dev]", "coverage[toml]", "pytest-cov")
-    session.install("-e", str(ROOT.parent / "lauren-framework"))
+    _install_framework(session)
     args = session.posargs or [
-        "tests/unit",
-        "--cov-report=term-missing",
-    ]
-    session.run(
-        "pytest",
+        "tests",
         "--cov=lauren_logging",
         "--cov-branch",
-        *args,
+        "--cov-report=term-missing",
+        "--ignore=tests/benchmarks",
         "-q",
-    )
+    ]
+    session.run("pytest", *args)
 
 
 # ---------------------------------------------------------------------------
@@ -125,7 +142,7 @@ def lint(session: nox.Session) -> None:
 
     Use ``nox -s lint -- --fix`` to auto-fix.
     """
-    session.install("ruff>=0.6")
+    session.install("ruff==0.15.22")
     extra = session.posargs or []
     session.run("ruff", "check", "src", "tests", *extra)
     session.run("ruff", "format", "--check", "src", "tests", external=False)
@@ -134,16 +151,25 @@ def lint(session: nox.Session) -> None:
 @nox.session(python=PRIMARY_PYTHON, reuse_venv=True)
 def format(session: nox.Session) -> None:  # noqa: A001
     """Auto-format the codebase with ruff."""
-    session.install("ruff>=0.6")
+    session.install("ruff==0.15.22")
     session.run("ruff", "format", "src", "tests")
     session.run("ruff", "check", "--fix", "src", "tests")
 
 
 @nox.session(python=PRIMARY_PYTHON, reuse_venv=True)
 def typecheck(session: nox.Session) -> None:
-    """Run mypy over the lauren_logging package."""
+    """Run mypy over the lauren_logging package.
+
+    When a sibling ``lauren-framework`` checkout exists it is added to
+    ``MYPYPATH``: mypy cannot see the editable-install finder hook that
+    ``_install_framework`` uses, so without this it would report
+    ``Cannot find module named "lauren"`` in local dev (CI resolves
+    ``lauren>=1.0.0`` from PyPI and is unaffected).
+    """
     session.install("-e", ".[dev]", "mypy>=1.10")
-    session.install("-e", str(ROOT.parent / "lauren-framework"))
+    _install_framework(session)
+    if FRAMEWORK_SRC.exists():
+        session.env["MYPYPATH"] = str(FRAMEWORK_SRC)
     args = session.posargs or ["src/lauren_logging"]
     session.run("mypy", *args)
 

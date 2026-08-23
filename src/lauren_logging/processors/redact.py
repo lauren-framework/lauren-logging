@@ -94,18 +94,14 @@ class RedactSecrets:
         recurse: bool = True,
     ) -> None:
         keys = (
-            tuple(key_patterns)
-            if key_patterns is not None
-            else _DEFAULT_KEY_PATTERNS
+            tuple(key_patterns) if key_patterns is not None else _DEFAULT_KEY_PATTERNS
         )
         # Compile each pattern independently. Combining them with
         # ``|`` is tempting (one fullmatch beats N) but Python 3.11+
         # rejects ``(?i)`` global flags appearing mid-pattern, which
         # the inline-flag syntax used by the defaults relies on.
         # Iterating a list of compiled regexes is plenty fast.
-        self._key_res: tuple[Pattern[str], ...] = tuple(
-            re.compile(p) for p in keys
-        )
+        self._key_res: tuple[Pattern[str], ...] = tuple(re.compile(p) for p in keys)
         msg_patterns = (
             tuple(message_patterns)
             if message_patterns is not None

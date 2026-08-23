@@ -20,8 +20,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from . import Backend, LogRecord
-from ..levels import LogLevel
+from . import LogRecord
 
 
 def _record_to_dict(record: LogRecord) -> dict[str, Any]:

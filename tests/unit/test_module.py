@@ -21,7 +21,6 @@ import pytest
 
 from lauren import (
     LaurenFactory,
-    Response,
     controller,
     get,
     injectable,
@@ -103,12 +102,8 @@ class TestStaticConfiguration:
         # The framework does not let an importer mix them \u2014 they're
         # completely separate provider graphs.
         b1, b2 = InMemoryBackend(), InMemoryBackend()
-        L1 = LoggingModule.for_root(
-            LoggingConfig(backend=b1, global_tags={"k": "1"})
-        )
-        L2 = LoggingModule.for_root(
-            LoggingConfig(backend=b2, global_tags={"k": "2"})
-        )
+        L1 = LoggingModule.for_root(LoggingConfig(backend=b1, global_tags={"k": "1"}))
+        L2 = LoggingModule.for_root(LoggingConfig(backend=b2, global_tags={"k": "2"}))
         assert L1 is not L2
 
         @injectable()
@@ -145,9 +140,7 @@ class TestStaticConfiguration:
         # not yet follow ``provides=`` chains — see module.for_root
         # docstring for the rationale).
         backend = InMemoryBackend()
-        LogModule = LoggingModule.for_root(
-            LoggingConfig(backend=backend, level="WARN")
-        )
+        LogModule = LoggingModule.for_root(LoggingConfig(backend=backend, level="WARN"))
 
         @injectable()
         class Reporter:
@@ -379,6 +372,7 @@ class TestForRootAsyncInjectsParameter:
 
         cls = LoggingModule.for_root_async(factory, injects=[FakeDep])
         assert cls is not None
+
 
 class TestFactoryNamespaceContract:
     def test_cannot_instantiate(self):

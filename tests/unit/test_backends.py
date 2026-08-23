@@ -17,7 +17,9 @@ from lauren_logging import (
 from lauren_logging.backends import LogRecord
 
 
-def _record(message: str = "hi", *, level: LogLevel = LogLevel.INFO, **extra) -> LogRecord:
+def _record(
+    message: str = "hi", *, level: LogLevel = LogLevel.INFO, **extra
+) -> LogRecord:
     return LogRecord(
         level=level,
         message=message,
@@ -147,16 +149,6 @@ class TestStdlibBackend:
         assert "ValueError" in payload.get("exc_info", "")
 
 
-# ---------------------------------------------------------------------------
-# StructlogBackend (optional dep)
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# Custom backend (docs/backends.md example)
-# ---------------------------------------------------------------------------
-
-
 class TestCustomBackend:
     def test_custom_backend_satisfies_protocol(self):
         """A plain class with emit() satisfies the Backend protocol (docs/backends.md)."""
@@ -185,58 +177,3 @@ class TestCustomBackend:
         assert len(captured) == 1
         assert captured[0].message == "hello from custom backend"
         assert captured[0].extra["foo"] == "bar"
-
-
-# ---------------------------------------------------------------------------
-# StructlogBackend (optional dep)
-# ---------------------------------------------------------------------------
-
-
-structlog = pytest.importorskip("structlog")
-
-
-class TestStructlogBackend:
-    def test_emit_via_capturing_logger(self):
-        from lauren_logging.backends.structlog_backend import StructlogBackend
-
-        captured: list[dict] = []
-
-        def capture_processor(_, __, event_dict):
-            captured.append(dict(event_dict))
-            return ""  # final renderer must return a string
-
-        # Configure structlog with our capturing renderer and disable
-        # the backend's own configure() pass so it doesn't overwrite us.
-        structlog.configure(
-            processors=[
-                structlog.processors.add_log_level,
-                capture_processor,
-            ]
-        )
-        b = StructlogBackend(configure=False)
-        b.emit(_record("hello", user="alice"))
-        assert len(captured) == 1
-        assert captured[0]["event"] == "hello"
-        assert captured[0]["user"] == "alice"
-        # Reset structlog so other tests aren't affected.
-        structlog.reset_defaults()
-
-    def test_warning_method_used_for_warn_level(self):
-        from lauren_logging.backends.structlog_backend import StructlogBackend
-
-        captured: list[dict] = []
-
-        def capture_processor(_, __, event_dict):
-            captured.append(dict(event_dict))
-            return ""
-
-        structlog.configure(
-            processors=[
-                structlog.processors.add_log_level,
-                capture_processor,
-            ]
-        )
-        b = StructlogBackend(configure=False)
-        b.emit(_record("warn-event", level=LogLevel.WARN))
-        assert captured[0]["level"] == "warning"
-        structlog.reset_defaults()

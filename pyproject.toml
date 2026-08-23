@@ -7,10 +7,18 @@ name = "lauren-logging"
 dynamic = ["version"]
 description = "Configurable logging module for the lauren web framework with pluggable backends, processor pipelines, contextvars-based binding, and request-logging middleware."
 readme = "README.md"
+license = {text = "MIT"}
 requires-python = ">=3.11"
 authors = [{name = "Platform Engineering Team"}]
-license = {text = "MIT"}
-keywords = ["lauren", "logging", "structlog", "nestjs", "module", "contextvars", "opentelemetry"]
+keywords = [
+    "lauren",
+    "logging",
+    "structlog",
+    "nestjs",
+    "module",
+    "contextvars",
+    "opentelemetry",
+]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
@@ -21,6 +29,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: System :: Logging",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
     "Typing :: Typed",
@@ -30,9 +39,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Structured logging backend — structlog is deliberately optional so the
+# core package installs without heavy transitive dependencies.
 structlog = ["structlog>=24.0"]
+# OpenTelemetry log-event emission via ``OpenTelemetryProcessor``.
 otel = ["opentelemetry-api>=1.20"]
-all = ["structlog>=24.0", "opentelemetry-api>=1.20"]
+# Convenience bundle.
+all = [
+    "structlog>=24.0",
+    "opentelemetry-api>=1.20",
+]
 dev = [
     "pytest",
     "pytest-asyncio",
@@ -42,8 +58,10 @@ dev = [
 ]
 
 [project.urls]
-Source = "https://github.com/your-org/lauren-logging"
-Changelog = "https://github.com/your-org/lauren-logging/blob/main/CHANGELOG.md"
+Documentation = "https://lauren-framework.github.io/lauren-logging/"
+Source = "https://github.com/lauren-framework/lauren-logging"
+Changelog = "https://github.com/lauren-framework/lauren-logging/blob/main/CHANGELOG.md"
+Issues = "https://github.com/lauren-framework/lauren-logging/issues"
 
 [tool.setuptools_scm]
 fallback_version = "0.2.0"
@@ -63,19 +81,41 @@ addopts = "-m 'not benchmark'"
 filterwarnings = [
     "ignore::pytest.PytestDeprecationWarning",
 ]
-
 markers = [
     "benchmark: mark a test as a benchmark (excluded from default run)",
 ]
 
+[tool.coverage.run]
+branch = true
+source = ["lauren_logging"]
+
+[tool.coverage.report]
+skip_covered = false
+show_missing = true
+fail_under = 90
+
+[tool.mypy]
+# The lauren framework (and lauren_logging) keep optional integrations
+# (structlog, opentelemetry, pydantic, msgspec, ...) out of the core
+# dependency set, so mypy cannot always resolve every imported module's
+# stubs. Tolerate those missing stubs the same way the framework itself
+# does; the code under test is still fully type-checked.
+ignore_missing_imports = true
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
 [tool.ruff.lint]
 ignore = ["E741"]
 
-[tool.uv.sources]
-lauren = { path = "../lauren-framework", editable = true }
+[tool.ruff.lint.per-file-ignores]
+# Test files legitimately use `pytest.importorskip` before imports,
+# which places module-level imports after executable statements.
+"tests/**" = ["E402"]
 
 [dependency-groups]
 dev = [
     "nox>=2026.4.10",
-    "ruff>=0.6",
+    "ruff==0.15.22",
 ]

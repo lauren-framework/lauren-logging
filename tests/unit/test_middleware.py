@@ -10,10 +10,8 @@ machinery.
 
 from __future__ import annotations
 
-import asyncio
 import re
 
-import pytest
 
 from lauren import (
     LaurenFactory,
@@ -31,7 +29,6 @@ from lauren_logging import (
     LoggingConfig,
     LoggingModule,
     LoggingService,
-    bind_context,
     clear_context,
     get_context,
 )
@@ -75,9 +72,7 @@ def _build_app(
         pass
 
     middleware = request_logging(**(middleware_kwargs or {}))
-    return TestClient(
-        LaurenFactory.create(App, global_middlewares=[middleware])
-    )
+    return TestClient(LaurenFactory.create(App, global_middlewares=[middleware]))
 
 
 _HEX = re.compile(r"^[0-9a-f]{32}$")

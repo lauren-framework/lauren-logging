@@ -116,7 +116,9 @@ class RateLimit:
         self._cache_size = int(cache_size)
         # OrderedDict gives O(1) move-to-end so we can implement the
         # LRU eviction in constant time without pulling in functools.
-        self._buckets: "OrderedDict[tuple[Any, str, str], tuple[float, float]]" = OrderedDict()
+        self._buckets: "OrderedDict[tuple[Any, str, str], tuple[float, float]]" = (
+            OrderedDict()
+        )
         self._lock = threading.Lock()
 
     def __call__(self, record: LogRecord) -> LogRecord | None:

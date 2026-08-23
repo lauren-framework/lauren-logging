@@ -92,6 +92,7 @@ class LoggingModule:
                 f"got {type(config).__name__}. Build one with "
                 "LoggingConfig(backend=..., level=..., ...)"
             )
+
         # Build a *function provider* that returns the captured config.
         # Function providers are first-class in lauren; the token is
         # the function object itself, but we also list ``LoggingConfig``
@@ -115,8 +116,12 @@ class LoggingModule:
         # register; ``exports`` lists the tokens visible to importers.
         # We export both LoggingConfig (so advanced users can introspect
         # the resolved config) and LoggingService (the everyday handle).
+        # The framework's ``module()`` signature types ``providers`` as
+        # ``list[type]``, but lauren's DI also accepts plain functions as
+        # function-provider tokens (see ``normalise_provider_token``) —
+        # hence the targeted ignore.
         return module(
-            providers=[_logging_config_factory, LoggingService],
+            providers=[_logging_config_factory, LoggingService],  # type: ignore[list-item]
             exports=[LoggingService],
         )(ModuleCls)
 
@@ -203,9 +208,7 @@ class LoggingModule:
             )
             for name, tp in zip(param_names, inject_list)
         ]
-        new_sig = inspect.Signature(
-            parameters=params, return_annotation=LoggingConfig
-        )
+        new_sig = inspect.Signature(parameters=params, return_annotation=LoggingConfig)
 
         async def _logging_config_factory(**kwargs: Any) -> LoggingConfig:
             # Re-order the kwargs into the user-facing factory's
@@ -253,7 +256,7 @@ class LoggingModule:
             "Resolves LoggingConfig through a user factory at startup."
         )
         return module(
-            providers=[_logging_config_factory, LoggingService],
+            providers=[_logging_config_factory, LoggingService],  # type: ignore[list-item]
             imports=list(imports or []),
             exports=[LoggingService],
         )(ModuleCls)

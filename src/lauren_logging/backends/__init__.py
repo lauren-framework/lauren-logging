@@ -50,9 +50,7 @@ class ExceptionInfo:
         and ``__context__`` for us, so the resulting string is the
         same the Python interpreter would print on an unhandled error.
         """
-        tb_str = "".join(
-            traceback.format_exception(type(exc), exc, exc.__traceback__)
-        )
+        tb_str = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
         return cls(
             type=type(exc).__qualname__,
             message=str(exc),

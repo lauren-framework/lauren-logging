@@ -71,9 +71,7 @@ class TestProcessorOrder:
         def add_x(record):
             return record.evolve(extra={**record.extra, "x": 1})
 
-        cfg = LoggingConfig(
-            backend=backend, processors=[boom, add_x], level="DEBUG"
-        )
+        cfg = LoggingConfig(backend=backend, processors=[boom, add_x], level="DEBUG")
         svc = LoggingService(cfg)
         svc.info("hi")
         # The faulty processor was skipped; subsequent processors ran.
@@ -185,9 +183,7 @@ class TestRedactSecrets:
         assert "abc123" not in out.message
 
     def test_redacts_jwt_in_message(self):
-        rec = _record(
-            message="received token eyJabc.eyJxyz.signaturevalue here"
-        )
+        rec = _record(message="received token eyJabc.eyJxyz.signaturevalue here")
         out = RedactSecrets()(rec)
         assert "eyJabc" not in out.message
         assert "[REDACTED]" in out.message
@@ -313,7 +309,9 @@ class TestTimestampProcessor:
         rec = _record()
         out = TimestampProcessor()(rec)
         assert "@timestamp" in out.extra
-        assert out.extra["@timestamp"].endswith("+00:00") or "Z" in out.extra["@timestamp"]
+        assert (
+            out.extra["@timestamp"].endswith("+00:00") or "Z" in out.extra["@timestamp"]
+        )
 
     def test_epoch_format(self):
         rec = _record()
