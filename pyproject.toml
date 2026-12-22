@@ -1,5 +1,6 @@
 [build-system]
-requires = ["setuptools>=61.0", "setuptools-scm>=8"]
+# setuptools-scm is load-bearing: the release workflow takes the version from the tag.
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,9 +8,10 @@ name = "lauren-logging"
 dynamic = ["version"]
 description = "Configurable logging module for the lauren web framework with pluggable backends, processor pipelines, contextvars-based binding, and request-logging middleware."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
-authors = [{name = "Platform Engineering Team"}]
+authors = [{name = "Lauren Framework contributors"}]
 keywords = [
     "lauren",
     "logging",
@@ -23,7 +25,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Framework :: AsyncIO",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
@@ -49,22 +50,38 @@ all = [
     "structlog>=24.0",
     "opentelemetry-api>=1.20",
 ]
-dev = [
-    "pytest",
-    "pytest-asyncio",
-    "structlog>=24.0",
-    "opentelemetry-api>=1.20",
-    "opentelemetry-sdk>=1.20",
-]
 
 [project.urls]
-Documentation = "https://lauren-framework.github.io/lauren-logging/"
 Source = "https://github.com/lauren-framework/lauren-logging"
 Changelog = "https://github.com/lauren-framework/lauren-logging/blob/main/CHANGELOG.md"
 Issues = "https://github.com/lauren-framework/lauren-logging/issues"
 
+# Development tools are a dependency group, not an extra: groups are never published.
+[dependency-groups]
+dev = [
+    "mkdocs>=1.6",
+    "mkdocs-material>=9.5",
+    "nox>=2026.4.10",
+    "opentelemetry-api>=1.20",
+    "opentelemetry-sdk>=1.20",
+    "prek>=0.5",
+    "pydantic>=2.0",
+    "pymdown-extensions>=10.7",
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-cov>=6.0",
+    "ruff>=0.15",
+    "structlog>=24.0",
+    "twine>=6.0",
+    "ty>=0.0.1a1",
+]
+
 [tool.setuptools_scm]
-fallback_version = "0.2.0"
+# Only used outside a git checkout; a release is always built from its tag.
+fallback_version = "0.0.0+unknown"
+
+[tool.setuptools]
+include-package-data = false
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -75,47 +92,50 @@ lauren_logging = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = ["-ra", "--strict-markers", "--strict-config"]
+xfail_strict = true
+filterwarnings = ["error"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-m 'not benchmark'"
-filterwarnings = [
-    "ignore::pytest.PytestDeprecationWarning",
-]
 markers = [
-    "benchmark: mark a test as a benchmark (excluded from default run)",
+    "unit: isolated tests of one component",
+    "integration: tests that drive a real lauren application",
 ]
 
 [tool.coverage.run]
 branch = true
 source = ["lauren_logging"]
+relative_files = true
 
 [tool.coverage.report]
-skip_covered = false
+fail_under = 95
+precision = 1
 show_missing = true
-fail_under = 90
-
-[tool.mypy]
-# The lauren framework (and lauren_logging) keep optional integrations
-# (structlog, opentelemetry, pydantic, msgspec, ...) out of the core
-# dependency set, so mypy cannot always resolve every imported module's
-# stubs. Tolerate those missing stubs the same way the framework itself
-# does; the code under test is still fully type-checked.
-ignore_missing_imports = true
+skip_covered = true
+exclude_also = ["if TYPE_CHECKING:"]
 
 [tool.ruff]
-target-version = "py311"
 line-length = 88
+extend-exclude = [".cache"]
 
 [tool.ruff.lint]
-ignore = ["E741"]
+select = ["E4", "E7", "E9", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+# ``__all__`` is grouped by topic, with comments.
+ignore = ["RUF022"]
 
 [tool.ruff.lint.per-file-ignores]
-# Test files legitimately use `pytest.importorskip` before imports,
-# which places module-level imports after executable statements.
+# ``pytest.importorskip`` has to run before the imports it guards.
 "tests/**" = ["E402"]
 
-[dependency-groups]
-dev = [
-    "nox>=2026.4.10",
-    "ruff==0.15.22",
-]
+[tool.ty.src]
+include = ["src", "scripts", "tests"]
+exclude = [".cache"]
+
+[[tool.ty.overrides]]
+# Tests pass wrong types on purpose, and ty cannot solve the type variable that lauren's
+# route decorators return, so it rejects every handler they decorate.
+include = ["tests/**"]
+
+[tool.ty.overrides.rules]
+invalid-argument-type = "ignore"
+invalid-type-form = "ignore"
