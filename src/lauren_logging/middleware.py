@@ -1,33 +1,29 @@
 """Request-logging middleware for Lauren applications.
 
-The middleware does three things every web service eventually wants:
-
-1. **Generate / propagate a request id.** Reads the configured
-   inbound header (``x-request-id`` by default), or generates a
-   fresh UUIDv4 hex when the client didn't send one. Echoes it back
-   on the response so downstream callers can correlate.
-2. **Bind it via :mod:`contextvars`.** Any code in the request path
-   — including helpers ten levels deep — automatically logs with
-   the request id, provided the configured :class:`LoggingConfig`
-   includes a :class:`ContextvarsProcessor`. Cleared on the way out
-   so the next request on the same worker doesn't inherit stale
-   state.
-3. **Emit a request-summary log line.** ``method``, ``path``,
-   ``status``, and ``duration_ms`` at the appropriate level (INFO
-   for 2xx/3xx, WARN for 4xx, ERROR for 5xx). The line carries the
-   request id so a single grep finds every event for a given trace.
-
-Configuration is via a factory function that captures the
-:class:`LoggingService` at construction time — the framework then
-treats the returned class like any other ``@middleware``.
+1. **Resolve the request id.** The inbound header (``x-request-id`` by default) is
+   used when it is a safe value, otherwise an id is generated. The id is echoed on
+   the response.
+2. **Bind it.** Every line logged for the request carries the id, provided the
+   :class:`~lauren_logging.LoggingConfig` includes a
+   :class:`~lauren_logging.ContextvarsProcessor`. With lauren 1.14 or later that
+   covers streamed bodies and background tasks, and the id is the framework's own
+   ``current_context().request_id``.
+3. **Emit one summary line** per request: ``method``, ``path``, ``route``,
+   ``status`` and ``duration_ms``, at INFO, WARN (4xx) or ERROR (5xx). For a streamed
+   response it is written when the stream ends.
 
 Usage
 -----
 
 .. code-block:: python
 
-    from lauren import LaurenFactory
-    from lauren_logging import LoggingModule, LoggingConfig, ContextvarsProcessor
+    from lauren import LaurenFactory, module
+    from lauren_logging import (
+        ConsoleBackend,
+        ContextvarsProcessor,
+        LoggingConfig,
+        LoggingModule,
+    )
     from lauren_logging.middleware import request_logging
 
     LogModule = LoggingModule.for_root(
@@ -40,7 +36,7 @@ Usage
     @module(imports=[LogModule], controllers=[...])
     class AppModule: ...
 
-    app = await LaurenFactory.create(
+    app = LaurenFactory.create(
         AppModule,
         global_middlewares=[request_logging()],
     )
@@ -52,19 +48,89 @@ what Lauren's strict-inheritance rule expects.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import re
 import time
 import uuid
-from typing import Any, Callable
+from collections.abc import AsyncIterator, Callable
+from contextlib import suppress
+from typing import Any
 
 from lauren import middleware
 
-from .context import bind_context, clear_context
+from ._request_context import AVAILABLE as _HAS_REQUEST_CONTEXT
+from ._request_context import current_context
+from .context import bind_context, reset_context
 from .levels import LogLevel
 from .service import LoggingService
+
+#: The status logged when the request was cancelled before a response existed (nginx's
+#: "client closed request"; it never goes on the wire).
+_CLIENT_CLOSED = 499
+
+# The rule lauren applies to inbound ids: they end up in log lines and in headers.
+_SAFE_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+
+# Parameters of the logger methods that a summary field may not shadow.
+_RESERVED = frozenset({"self", "message", "exc"})
+
+_LEVEL_METHODS = {
+    LogLevel.DEBUG: "debug",
+    LogLevel.VERBOSE: "verbose",
+    LogLevel.INFO: "info",
+    LogLevel.WARN: "warn",
+    LogLevel.ERROR: "error",
+    LogLevel.CRITICAL: "critical",
+}
 
 
 def _default_id() -> str:
     return uuid.uuid4().hex
+
+
+class _LoggedStream:
+    """A response body that calls ``done(error, completed)`` once, when it is over."""
+
+    def __init__(
+        self, body: Any, done: Callable[[BaseException | None, bool], None]
+    ) -> None:
+        self._body = body
+        self._iterator: Any = None
+        self._done: Callable[[BaseException | None, bool], None] | None = done
+
+    def _finish(self, error: BaseException | None, completed: bool) -> None:
+        done, self._done = self._done, None
+        if done is not None:
+            done(error, completed)
+
+    def __aiter__(self) -> AsyncIterator[Any]:
+        return self
+
+    async def __anext__(self) -> Any:
+        if self._iterator is None:
+            self._iterator = aiter(self._body)
+        try:
+            return await anext(self._iterator)
+        except StopAsyncIteration:
+            self._finish(None, True)
+            raise
+        except asyncio.CancelledError:
+            self._finish(None, False)
+            raise
+        except Exception as exc:
+            self._finish(exc, False)
+            raise
+
+    async def aclose(self) -> None:
+        """Close the wrapped body (the client left, or this is a HEAD request)."""
+        try:
+            body = self._body if self._iterator is None else self._iterator
+            close = getattr(body, "aclose", None)
+            if close is not None:
+                await close()
+        finally:
+            self._finish(None, False)
 
 
 def request_logging(
@@ -85,19 +151,23 @@ def request_logging(
     ----------
     header_name:
         HTTP header read from the incoming request and written on
-        the outgoing response. Default ``X-Request-ID``.
+        the outgoing response. Default ``x-request-id``.
     state_attr:
-        Attribute name to set on ``request.state``. Default
-        ``request_id``.
+        Attribute name to set on ``request.state``, and the key the id
+        is logged under. Default ``request_id``.
     generator:
-        Callable returning a fresh request id when the inbound
-        header is missing. Default: 32-char UUIDv4 hex.
+        Callable returning a fresh request id when there is no usable
+        inbound one. By default the framework's request id is used (lauren
+        1.14 or later; configure it with ``ObservabilityConfig``), else a
+        32-char UUIDv4 hex. A generator given here is not seen by the
+        framework, whose own log lines then carry a different id.
     trust_inbound:
-        When ``True`` (default), use the inbound header's value if
-        present. Set ``False`` to always mint a new id at this hop.
+        When ``True`` (default), use the inbound header's value when it is
+        1 to 128 characters of ``[A-Za-z0-9._:-]``; anything else is
+        replaced. Set ``False`` to never use the client's value.
     log_summary:
-        When ``True`` (default), emit one log line per request after
-        the handler runs.
+        When ``True`` (default), emit one log line per request, when the
+        response is ready or, for a streamed one, when the stream ends.
     summary_level_2xx / summary_level_4xx / summary_level_5xx:
         Severity used for the summary line based on response status.
         Defaults: INFO / WARN / ERROR.
@@ -105,6 +175,8 @@ def request_logging(
         Optional callable ``(request, response, duration_seconds) ->
         dict``. The returned mapping is merged into the summary log
         line's extras. Use this for tenant ids, user ids, etc.
+        ``response`` is ``None`` when the request failed. An error raised
+        here is reported as ``extra_error=True``.
     """
     cfg_header = header_name.lower()
     cfg_state_attr = state_attr
@@ -123,92 +195,123 @@ def request_logging(
             return cfg_4xx
         return cfg_2xx
 
-    async def dispatch(self, request: Any, call_next: Any) -> Any:
-        # 1. Resolve / mint the request id.
-        if cfg_trust:
-            rid = request.headers.get(cfg_header) or cfg_generator()
-        else:
-            rid = cfg_generator()
+    def _resolve_id(request: Any) -> str:
+        inbound = request.headers.get(cfg_header)
+        if cfg_trust and inbound and _SAFE_ID.fullmatch(inbound):
+            return inbound
+        if cfg_generator is _default_id:
+            context = current_context()
+            if context is not None:
+                # The framework may trust the header although this middleware was
+                # told not to: never return the client's value from here.
+                rid = context.request_id
+                if rid != inbound:
+                    return rid
+        return cfg_generator()
 
-        # 2. Stamp it on request.state for in-handler access.
+    def _summarise(
+        log: Any,
+        request: Any,
+        response: Any,
+        status: int,
+        started: float,
+        **fields: Any,
+    ) -> None:
+        if not cfg_log_summary:
+            return
+        duration = time.monotonic() - started
+        summary: dict[str, Any] = {
+            "method": getattr(request, "method", "?"),
+            "path": getattr(request, "path", "?"),
+            "status": status,
+            "duration_ms": round(duration * 1000, 2),
+        }
+        context = current_context()
+        if context is not None and context.route is not None:
+            summary["route"] = context.route
+        summary.update(fields)
+        if cfg_extra is not None:
+            try:
+                summary.update(cfg_extra(request, response, duration))
+            except Exception:
+                summary["extra_error"] = True
+        level = cfg_5xx if fields.get("error") else _level_for_status(status)
+        emit = getattr(log, _LEVEL_METHODS.get(level, "info"))
+        emit(
+            "request",
+            **{
+                f"extra_{k}" if k in _RESERVED else str(k): v
+                for k, v in summary.items()
+            },
+        )
+
+    async def dispatch(self: Any, request: Any, call_next: Any) -> Any:
+        rid = _resolve_id(request)
+        # Stamp it on request.state for in-handler access. Custom Request
+        # implementations may not have ``state.set``.
         try:
             request.state.set(cfg_state_attr, rid)
         except Exception:
-            # Some custom Request impls might not expose ``state.set``;
-            # fall back to attribute assignment as the framework does.
-            try:
+            with suppress(Exception):
                 setattr(request.state, cfg_state_attr, rid)
-            except Exception:
-                pass
 
-        # 3. Bind it on contextvars so downstream code that uses
-        #    ContextvarsProcessor picks it up automatically.
-        bind_context(**{cfg_state_attr: rid})
-
-        # 4. Time + dispatch.
-        t0 = time.monotonic()
+        token = bind_context(**{cfg_state_attr: rid})
+        started = time.monotonic()
         try:
-            response = await call_next(request)
-        except Exception:
-            duration = time.monotonic() - t0
-            if cfg_log_summary:
-                # Emit the summary at ERROR — we don't yet have a
-                # response, so synthesise the status as 500 to match
-                # what the framework will turn the exception into.
-                fields: dict[str, Any] = {
-                    "method": getattr(request, "method", "?"),
-                    "path": getattr(request, "path", "?"),
-                    "status": 500,
-                    "duration_ms": round(duration * 1000, 2),
-                }
-                if cfg_extra is not None:
-                    try:
-                        fields.update(cfg_extra(request, None, duration))
-                    except Exception:
-                        fields["extra_error"] = True
-                self._log.error("request", **fields)
-            clear_context()
-            raise
+            try:
+                response = await call_next(request)
+            except asyncio.CancelledError:
+                # The client left, or the server is shutting down.
+                _summarise(
+                    self._log, request, None, _CLIENT_CLOSED, started, cancelled=True
+                )
+                raise
+            except Exception as exc:
+                # An HTTPError becomes a response with its own status further out.
+                status = getattr(exc, "status_code", None)
+                _summarise(
+                    self._log,
+                    request,
+                    None,
+                    status if isinstance(status, int) else 500,
+                    started,
+                )
+                raise
 
-        # 5. Echo the request id back on the response (don't override).
-        try:
-            if not response.headers.get(cfg_header):
-                response = response.with_header(cfg_header, rid)
-        except Exception:
-            pass
+            # Echo the request id back on the response (don't override).
+            with suppress(Exception):
+                if not response.headers.get(cfg_header):
+                    response = response.with_header(cfg_header, rid)
 
-        # 6. Summary line.
-        duration = time.monotonic() - t0
-        if cfg_log_summary:
             status = getattr(response, "status", 0) or 0
-            fields = {
-                "method": getattr(request, "method", "?"),
-                "path": getattr(request, "path", "?"),
-                "status": status,
-                "duration_ms": round(duration * 1000, 2),
-            }
-            if cfg_extra is not None:
-                try:
-                    fields.update(cfg_extra(request, response, duration))
-                except Exception:
-                    fields["extra_error"] = True
-            level = _level_for_status(status)
-            # Map level -> service method name. We can't use ``log.log``
-            # because the service's ``log`` is an alias for ``info``.
-            method = {
-                LogLevel.DEBUG: "debug",
-                LogLevel.VERBOSE: "verbose",
-                LogLevel.INFO: "info",
-                LogLevel.WARN: "warn",
-                LogLevel.ERROR: "error",
-                LogLevel.CRITICAL: "critical",
-            }.get(level, "info")
-            getattr(self._log, method)("request", **fields)
+            # A file is left alone: the server may send it without us (sendfile).
+            body = getattr(response, "stream_body", None)
+            if body is None or hasattr(response, "pathsend_path"):
+                _summarise(self._log, request, response, status, started)
+                return response
 
-        # 7. Clear the contextvars so the next request on this worker
-        #    doesn't inherit our request id.
-        clear_context()
-        return response
+            log = self._log
+            captured = contextvars.copy_context()
+
+            def finished(error: BaseException | None, completed: bool) -> None:
+                fields: dict[str, Any] = {"streamed": True, "completed": completed}
+                if error is not None:
+                    fields["error"] = type(error).__name__
+                # In the request's own context: the body may be closed elsewhere.
+                captured.run(
+                    lambda: _summarise(
+                        log, request, response, status, started, **fields
+                    )
+                )
+
+            response._stream = _LoggedStream(body, finished)
+            return response
+        finally:
+            # With a framework request context the binding ends with the request, after
+            # the streamed body and the background tasks. Without one nothing else
+            # would remove it, so it has to go now.
+            if not _HAS_REQUEST_CONTEXT or current_context() is None:
+                reset_context(token)
 
     def __init__(self, log: LoggingService) -> None:
         # The middleware is auto-marked as injectable by the @middleware

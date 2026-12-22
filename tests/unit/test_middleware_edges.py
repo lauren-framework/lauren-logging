@@ -13,6 +13,7 @@ be instantiated and dispatched directly.
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -76,7 +77,7 @@ class _FakeResponse:
         self.headers = _FakeHeaders(headers)
         self._fail_with_header = fail_with_header
 
-    def with_header(self, key: str, value: str) -> "_FakeResponse":
+    def with_header(self, key: str, value: str) -> _FakeResponse:
         if self._fail_with_header:
             raise RuntimeError("with_header unavailable")
         self.headers._d[key] = value
@@ -113,7 +114,7 @@ async def _ok(value: object) -> object:
     return value
 
 
-def _run(coro) -> object:
+def _run(coro) -> Any:
     return asyncio.run(coro)
 
 
@@ -244,7 +245,7 @@ class TestSummaryLevels:
         log = _FakeLog()
         mw = request_logging()(log)
         _run(mw.dispatch(_FakeRequest(), lambda r: _ok(_FakeResponse(status=404))))
-        level, message, fields = log.calls[0]
+        level, _message, fields = log.calls[0]
         assert level == "warn"
         assert fields["status"] == 404
 
@@ -252,7 +253,7 @@ class TestSummaryLevels:
         log = _FakeLog()
         mw = request_logging()(log)
         _run(mw.dispatch(_FakeRequest(), lambda r: _ok(_FakeResponse(status=503))))
-        level, message, fields = log.calls[0]
+        level, _message, fields = log.calls[0]
         assert level == "error"
         assert fields["status"] == 503
 

@@ -22,10 +22,10 @@ backends still get the record.
 
 from __future__ import annotations
 
-import sys
-from typing import Iterable
+from collections.abc import Callable, Iterable
 
-from . import Backend, LogRecord
+from .._render import Warner, safe_str
+from . import Backend, LogRecord, close_backend, flush_backend
 
 
 class FanOutBackend:
@@ -44,7 +44,7 @@ class FanOutBackend:
             on the underlying error.
     """
 
-    __slots__ = ("_backends", "_fail_silently", "_warned")
+    __slots__ = ("_backends", "_fail_silently", "_warner")
 
     def __init__(
         self,
@@ -60,27 +60,33 @@ class FanOutBackend:
             )
         self._backends = materialised
         self._fail_silently = bool(fail_silently)
-        # Track which child instances we've already warned about so we
-        # don't print one stderr line per record per failing backend.
-        self._warned: set[int] = set()
+        # One line per failing child, not one per record.
+        self._warner = Warner()
 
     def emit(self, record: LogRecord) -> None:
+        self._each("emit", lambda backend: backend.emit(record))
+
+    def flush(self) -> None:
+        """Flush every child that has a ``flush()``."""
+        self._each("flush", flush_backend)
+
+    def close(self) -> None:
+        """Close every child that has a ``close()``."""
+        self._each("close", close_backend)
+
+    def _each(self, action: str, call: Callable[[Backend], None]) -> None:
         for backend in self._backends:
             try:
-                backend.emit(record)
+                call(backend)
             except Exception as exc:
                 if not self._fail_silently:
                     raise
-                key = id(backend)
-                if key not in self._warned:
-                    self._warned.add(key)
-                    print(
-                        f"[lauren-logging] FanOutBackend child "
-                        f"{type(backend).__name__} failed: "
-                        f"{type(exc).__name__}: {exc}. "
-                        f"Subsequent failures from this child are silent.",
-                        file=sys.stderr,
-                    )
+                self._warner.warn(
+                    (action, id(backend)),
+                    f"FanOutBackend child {type(backend).__name__} failed: "
+                    f"{type(exc).__name__}: {safe_str(exc)}. "
+                    "Subsequent failures from this child are silent.",
+                )
 
     @property
     def backends(self) -> tuple[Backend, ...]:

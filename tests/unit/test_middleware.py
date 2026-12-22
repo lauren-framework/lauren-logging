@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import re
 
-
 from lauren import (
     LaurenFactory,
     Request,
@@ -25,10 +24,10 @@ from lauren.testing import TestClient
 from lauren_logging import (
     ContextvarsProcessor,
     InMemoryBackend,
-    LogLevel,
     LoggingConfig,
     LoggingModule,
     LoggingService,
+    LogLevel,
     clear_context,
     get_context,
 )
@@ -214,7 +213,7 @@ class TestSummaryLogLine:
             },
         )
         client.get("/ping", headers={"x-tenant": "acme"})
-        s = [r for r in backend.records if r.message == "request"][0]
+        s = next(r for r in backend.records if r.message == "request")
         assert s.extra["tenant"] == "acme"
 
 

@@ -14,8 +14,7 @@ wheels/
 pip-wheel-metadata/
 
 # MISC
-.python-version
-uv.lock
+.cache/
 .nox/
 ai-slave.sh
 
@@ -44,7 +43,6 @@ tests/.cassette/
 .cursor/
 .aider*
 .continue/
-.agenthicc/
 
 # OS noise
 .DS_Store

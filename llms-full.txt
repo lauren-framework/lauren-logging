@@ -1,0 +1,112 @@
+# lauren-logging: complete reference
+
+Structured logging for the Lauren web framework. Python >= 3.11, lauren >= 1.0.0 (>= 1.14
+for request context in background tasks and streamed bodies). Import name: `lauren_logging`.
+
+Do NOT install `lauren-logging` from PyPI: that name is held by an unrelated party and
+contains different code. Install from the repository (access required):
+`uv add "lauren-logging @ git+https://github.com/lauren-framework/lauren-logging"`.
+Extras: `structlog`, `otel`, `all`.
+
+## Wiring
+
+### LoggingModule
+- `LoggingModule.for_root(config: LoggingConfig) -> type`: a lauren module exporting
+  `LoggingService`. List it in `imports=[...]`.
+- `LoggingModule.for_root_async(factory, *, injects=None, imports=None) -> type`: `factory`
+  (sync or async) receives the `injects` in order and returns a `LoggingConfig`; `imports`
+  lists the modules exporting them.
+- The configuration is not exported; read `LoggingService.config`.
+
+### LoggingConfig (frozen dataclass)
+`LoggingConfig(backend, level=LogLevel.INFO, global_tags={}, processors=(), propagate_uncaught=True, name="lauren")`
+- `level` accepts a `LogLevel`, a string or an int; an unknown value means INFO.
+- `propagate_uncaught=True` reports errors inside logging on stderr and does NOT raise them;
+  `False` raises them (the name reads the other way round).
+- `LoggingConfig.for_development(*, level=DEBUG, processors=(), global_tags=None, name="lauren")`: `ConsoleBackend`.
+- `LoggingConfig.for_production(backend, *, level=INFO, processors=None, global_tags=None, name="lauren")`:
+  default processors are `ContextvarsProcessor()`, `RedactSecrets()`.
+- `LoggingConfig.for_testing(*, level=DEBUG, processors=(), global_tags=None, name="lauren") -> (config, InMemoryBackend)`.
+
+### LoggingService (singleton, injectable)
+- `debug`, `verbose`, `info` (alias `log`), `warn` (alias `warning`): `(message, **fields)`.
+- `error`, `critical`: `(message, *, exc=None, **fields)`.
+- `exception(message, **fields)`: ERROR with the exception being handled.
+- `bind(**tags) -> BoundLogger`, `getChild(suffix) -> BoundLogger` (logger name `parent.suffix`).
+- `is_enabled(level)`, `is_debug_enabled`, `is_info_enabled`; `config`, `backend`, `processors`.
+- `flush()` (called on application shutdown) and `close()` (never called for you). Both may block.
+- Field precedence: global tags < bound tags < call fields.
+
+### BoundLogger
+Same logging methods, `bind`, `getChild` and `is_enabled`. Created by the service only.
+
+### LogLevel
+`DEBUG=10, VERBOSE=15, INFO=20, WARN=30, ERROR=40, CRITICAL=50, SILENT=100`. There is no
+`WARNING` member; `LogLevel.parse("warning")` returns `WARN`.
+
+## Records
+
+### LogRecord (frozen)
+`level, message, logger_name, timestamp, extra, exc_info, exception, trace_id, span_id`.
+`record.evolve(**changes)` returns a changed copy.
+
+### ExceptionInfo
+`type, message, traceback, cause`; `ExceptionInfo.from_exception(exc)`, `to_dict()`.
+Prefer `record.exception` to `record.exc_info`: redaction removes the latter.
+
+## Request logging
+
+`from lauren_logging.middleware import request_logging`
+
+`request_logging(*, header_name="x-request-id", state_attr="request_id", generator=..., trust_inbound=True, log_summary=True, summary_level_2xx=INFO, summary_level_4xx=WARN, summary_level_5xx=ERROR, extra_extractor=None) -> type`
+
+- Returns a middleware class: `LaurenFactory.create(App, global_middlewares=[request_logging()])`.
+- Inbound ids must match `[A-Za-z0-9._:-]{1,128}`, otherwise a new id is used. The default
+  new id is the framework's `current_context().request_id` (lauren >= 1.14).
+- One record with message `"request"` per request: `method`, `path`, `route`, `status`,
+  `duration_ms`; `streamed` and `completed` for streams (written when the stream ends);
+  `error` when a stream failed; `cancelled` with status 499.
+- `extra_extractor(request, response_or_None, seconds) -> dict` adds fields.
+
+## Context
+
+- `bind_context(**fields) -> Token`, `reset_context(token)`, `clear_context()`,
+  `get_context() -> dict`, `scope(**fields)` (use `with`, not `async with`).
+- lauren >= 1.14: a binding made in a request lasts until the request ends, through the
+  streamed body and the background tasks. Nothing needs clearing.
+- Sync handlers and `create_task()` work on a copy: their bindings are not seen by the caller.
+
+## Processors
+
+A `Processor` is `(record) -> LogRecord | None`; `None` drops the record. A failing
+processor is skipped, unless it has `fail_closed = True`: then the record's content is
+replaced by a placeholder.
+
+- `ContextvarsProcessor(*, prefix="", request_context=True)`: bindings, plus `request_id`,
+  `route`, `trace_id` from the framework (lauren >= 1.14). Existing fields win.
+- `RedactSecrets(*, marker="[REDACTED]", key_patterns=None, message_patterns=None, recurse=True, scrub_values=True)`:
+  by field name and by shape. Place it last. Patterns replace the defaults.
+- `Sampler(*, rate, threshold=LogLevel.WARN)`: keeps every `rate`-th record below `threshold`.
+- `RateLimit(*, burst=5, per_second=1.0, cache_size=10_000)`: token bucket per level, logger and message.
+- `TimestampProcessor(*, key="@timestamp", format="iso", utc=True)`: `iso`, `epoch` or `epoch_ms`.
+- `lauren_logging.processors.OpenTelemetryProcessor(*, write_extras=True)`: `otel` extra; `None` without it.
+
+## Backends
+
+A `Backend` has `emit(record)`, called from any thread; `flush()` and `close()` are optional.
+
+- `ConsoleBackend(*, stream=None, colour=None, show_logger_name=True, show_timestamp=True)`: stderr by default.
+- `StdlibBackend(*, format="text", stream=None, attach_default_handler=True)`: `"text"` or `"json"`.
+- `FileBackend(path, *, encoding="utf-8", ensure_ascii=False)`: JSON lines; `close()`.
+- `RotatingFileBackend(path, *, max_bytes=10_485_760, backups=5, encoding="utf-8")`: one process per path.
+- `FanOutBackend(backends, *, fail_silently=True)`.
+- `QueueBackend(wrapped, *, max_queue=10_000, drop_on_full=True, put_timeout=None)`: writes
+  from a thread. `flush(timeout=5.0) -> bool`, `close(*, drain_timeout=5.0)`, `dropped`, `qsize`.
+  When full, the new record is dropped; `drop_on_full=False` blocks the caller, event loop included.
+- `InMemoryBackend()`: `records`, `messages(level=None)`, `find(text)`, `levels()`, `clear()`. Unbounded.
+- `NullBackend()`.
+- `lauren_logging.backends.structlog_backend.StructlogBackend(*, configure=True, processors=None, wrapper_class=None)`: `structlog` extra.
+
+Text output is one line per record with control characters escaped, plus an indented
+traceback. JSON output is always strict JSON; a field colliding with `ts`, `level`,
+`logger`, `message` or `exception` becomes `extra_<name>`.

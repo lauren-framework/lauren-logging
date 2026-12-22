@@ -1,0 +1,63 @@
+# Fast checks run on commit, type checking on push. The test suite is in neither: it runs
+# in GitHub Actions on `dev` (see AGENTS.md).
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  # Fast, dependency-free hygiene checks. These are the only upstream hook repos kept
+  # here: they ship no project tooling, so they cannot drift from uv.lock.
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1000"]
+      - id: detect-private-key
+
+  # Project tools are called through `uv run` on the system interpreter set rather than
+  # through mirrored hook repos: a mirror pins its own ruff/ty version and would silently
+  # disagree with uv.lock and with the nox sessions that CI runs.
+  - repo: local
+    hooks:
+      # Fast stage: ruff rewrites files in place, well under a second on changed files.
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: uv run ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+
+      # The lockfile is the contract; a pyproject edit without a matching uv.lock
+      # would make every later install re-resolve to a different tree.
+      - id: uv-lock-check
+        name: uv.lock is current
+        entry: uv lock --check
+        language: system
+        pass_filenames: false
+        files: ^(pyproject\.toml|uv\.lock)$
+
+      # The public API and its machine-readable reference must move together.
+      - id: llms-full-txt-sync
+        name: llms-full.txt is in sync with lauren_logging.__all__
+        entry: uv run python scripts/check_llms_full.py
+        language: system
+        pass_filenames: false
+        files: ^(src/lauren_logging/.*\.py|llms-full\.txt)$
+
+      - id: ty
+        name: ty check
+        entry: uv run ty check
+        language: system
+        pass_filenames: false
+        types: [python]
+        stages: [pre-push]

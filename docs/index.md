@@ -1,49 +1,60 @@
 # Lauren Logging
 
-Configurable logging module for the [Lauren web framework](https://github.com/your-org/lauren) — pluggable backends, processor pipelines, and `contextvars`-based binding.
+Structured logging for the [Lauren web framework](https://lauren-py.dev): an injectable
+logger, a processor pipeline, context that follows a request, a request-logging
+middleware, and pluggable backends.
 
-## Features
+- **Injectable**: `LoggingModule.for_root()` provides `LoggingService` through Lauren's DI.
+- **Pipeline**: redaction, sampling, rate limiting, timestamps, trace correlation, or any
+  callable of your own.
+- **Context**: bind a value once and it is on every line of the request, including the
+  lines of its background tasks.
+- **Backends**: console, stdlib `logging`, structlog, JSON files with rotation, a queue,
+  fan-out, and in-memory capture for tests.
+- **Contained failures**: an error inside logging is reported on stderr and does not reach
+  the request.
 
-- **Pluggable backends** — Console, Stdlib, Structlog, File, RotatingFile, Queue, FanOut, InMemory, Null
-- **Processor pipelines** — ContextVars injection, secret redaction, sampling, rate-limiting, OpenTelemetry
-- **Context binding** — `bind_context` / `scope` for correlation IDs and structured fields
-- **Request logging** — drop-in middleware for per-request structured logs
-- **Lauren module** — integrates via `LoggingModule.for_root()` with DI
+## Installation
 
-## Quick Start
+!!! warning "The PyPI name is not ours"
+    `lauren-logging` on PyPI is currently held by an unrelated party and contains
+    different code. **Do not run `pip install lauren-logging`.** Install from the
+    repository, which requires access to it.
+
+```bash
+uv add "lauren-logging @ git+https://github.com/lauren-framework/lauren-logging"
+# with extras:
+uv add "lauren-logging[structlog,otel] @ git+https://github.com/lauren-framework/lauren-logging"
+```
+
+## Quick start
 
 ```python
-from lauren import LaurenFactory, module
-from lauren_logging import LoggingModule, LoggingConfig
+from lauren import LaurenFactory, controller, get, module
+from lauren_logging import LoggingConfig, LoggingModule, LoggingService
+from lauren_logging.middleware import request_logging
+
+
+@controller("/")
+class HomeController:
+    def __init__(self, log: LoggingService) -> None:
+        self.log = log
+
+    @get("/")
+    async def home(self) -> dict:
+        self.log.info("home visited")
+        return {"ok": True}
+
 
 @module(
     imports=[LoggingModule.for_root(LoggingConfig.for_development())],
-    controllers=[...],
-    providers=[...],
+    controllers=[HomeController],
 )
 class AppModule:
     pass
 
-app = LaurenFactory.create(AppModule)
+
+app = LaurenFactory.create(AppModule, global_middlewares=[request_logging()])
 ```
 
-## Installation
-
-```bash
-uv add lauren-logging
-# With structlog backend:
-uv add "lauren-logging[structlog]"
-# With OpenTelemetry processor:
-uv add "lauren-logging[otel]"
-# All extras:
-uv add "lauren-logging[all]"
-```
-
-## Navigation
-
-- [Getting Started](getting-started.md)
-- [Backends](backends.md)
-- [Processors](processors.md)
-- [Context Binding](context.md)
-- [Request Logging](request-logging.md)
-- [API Reference](reference.md)
+Continue with [Getting started](getting-started.md).

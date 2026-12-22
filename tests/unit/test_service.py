@@ -8,7 +8,6 @@ DI-integration story is covered in ``test_module.py``.
 
 from __future__ import annotations
 
-
 import pytest
 
 from lauren_logging import (
@@ -90,8 +89,8 @@ class TestTagMerging:
 
     def test_per_call_overrides_bound(self):
         svc, backend = _service()
-        l = svc.bind(user_id="anonymous")
-        l.info("hi", user_id=42)
+        bound = svc.bind(user_id="anonymous")
+        bound.info("hi", user_id=42)
         assert backend.records[0].extra == {"user_id": 42}
 
 

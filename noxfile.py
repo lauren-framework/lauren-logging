@@ -1,345 +1,162 @@
-"""Nox automation for the lauren-logging module.
+"""Every check of this repository, as nox sessions.
 
-List every session::
+    uv run nox                      the local gate (static checks, no test suite)
+    uv run nox -s tests_unit-3.12 -- tests/unit/test_context.py
 
-    nox -l
+The full suite (``tests``, ``coverage``, ``tests_lauren``) runs in GitHub Actions on
+``dev`` and ``main``. Do not run it locally: run the test files that cover the change.
 
-Run the default session set (lint + tests + typecheck)::
-
-    nox
-
-Run one session::
-
-    nox -s tests
-    nox -s lint
-    nox -s docs
-
-Pass extra arguments after ``--``::
-
-    nox -s tests -- -k service -v
-    nox -s docs -- --strict
+Sessions install from ``uv.lock`` with ``--frozen``, so a local run and a CI run use the
+same versions.
 """
 
 from __future__ import annotations
 
-import os
+import pathlib
 import shutil
-from pathlib import Path
 
 import nox
 
-# ---------------------------------------------------------------------------
-# Project layout
-# ---------------------------------------------------------------------------
-ROOT = Path(__file__).parent
-PACKAGE_SRC = ROOT / "src" / "lauren_logging"
-TESTS_DIR = ROOT / "tests"
-DOCS_BUILD_DIR = ROOT / "site"
-DIST_DIR = ROOT / "dist"
-BUILD_DIR = ROOT / "build"
-DOCS_REQUIREMENTS = ROOT / "docs-requirements.txt"
-
-# Optional local checkout of the framework, used only when it exists.  CI and
-# ordinary users resolve ``lauren>=1.0.0`` from PyPI (declared in
-# ``pyproject.toml``); the editable install below is purely a developer
-# convenience for working against an un-released framework checkout.
-FRAMEWORK_SRC = ROOT.parent / "lauren-framework"
-
-
-def _install_framework(session: nox.Session) -> None:
-    """Editable-install a sibling ``lauren-framework`` checkout when present.
-
-    Skipped when the sibling directory does not exist so the sessions keep
-    working in CI and for users without the framework checkout.
-    """
-    if FRAMEWORK_SRC.exists():
-        session.install("-e", str(FRAMEWORK_SRC))
-
-
-# ---------------------------------------------------------------------------
-# Nox global configuration
-# ---------------------------------------------------------------------------
-PRIMARY_PYTHON = os.environ.get("LAUREN_LOGGING_PRIMARY_PYTHON", "3.12")
+PRIMARY_PYTHON = "3.12"
 SUPPORTED_PYTHONS = ["3.11", "3.12", "3.13", "3.14"]
+#: The lower bound in pyproject.toml. The locked environment covers the current release.
+LAUREN_FLOOR = "1.0.0"
 
-nox.options.sessions = ["lint", "tests", "typecheck"]
-nox.options.reuse_existing_virtualenvs = True
-nox.options.error_on_missing_interpreters = False
-nox.options.stop_on_first_error = False
+nox.options.default_venv_backend = "uv"
+nox.options.reuse_venv = "yes"
+nox.options.sessions = ["lint", "typecheck", "docs", "build_check", "prek"]
+
+COVERAGE_ARGS = [
+    "--cov=lauren_logging",
+    "--cov-branch",
+    "--cov-fail-under=95",
+    "--cov-report=term-missing:skip-covered",
+    "--cov-report=xml",
+]
 
 
-# ---------------------------------------------------------------------------
-# Tests
-# ---------------------------------------------------------------------------
+def _sync(session: nox.Session) -> None:
+    session.run_install(
+        "uv", "sync", "--frozen", "--group", "dev", "--inexact", external=True
+    )
+
+
+def _build(session: nox.Session) -> None:
+    shutil.rmtree("dist", ignore_errors=True)
+    session.run("uv", "build", external=True)
+
+
+@nox.session(python=PRIMARY_PYTHON)
+def lint(session: nox.Session) -> None:
+    """Lint, formatting, and the sync of llms-full.txt with the public API."""
+    _sync(session)
+    session.run("ruff", "check", "--force-exclude", *session.posargs)
+    session.run("ruff", "format", "--check", "--force-exclude")
+    session.run("python", "scripts/check_llms_full.py")
+
+
+@nox.session(python=PRIMARY_PYTHON)
+def format(session: nox.Session) -> None:
+    """Rewrite the tree: ruff format, then the automatic lint fixes."""
+    _sync(session)
+    session.run("ruff", "check", "--fix", "--force-exclude", *session.posargs)
+    session.run("ruff", "format", "--force-exclude")
+
+
+@nox.session(python=PRIMARY_PYTHON)
+def format_check(session: nox.Session) -> None:
+    """Formatting alone, without writing."""
+    _sync(session)
+    session.run("ruff", "format", "--check", "--force-exclude", *session.posargs)
+
+
+@nox.session(python=PRIMARY_PYTHON)
+def typecheck(session: nox.Session) -> None:
+    """Type-check the package, the scripts and the tests with ty."""
+    _sync(session)
+    session.run("ty", "check", *session.posargs)
+
+
 @nox.session(python=SUPPORTED_PYTHONS)
 def tests(session: nox.Session) -> None:
-    """Run the full test suite (unit + integration)."""
-    session.install("-e", ".[dev]")
-    _install_framework(session)
-    args = session.posargs or ["-q", "--ignore=tests/benchmarks"]
-    session.run("pytest", *args)
-
-
-@nox.session(python=PRIMARY_PYTHON, name="tests_unit")
-def tests_unit(session: nox.Session) -> None:
-    """Run only unit tests under tests/unit/."""
-    session.install("-e", ".[dev]")
-    _install_framework(session)
-    args = session.posargs or ["-q"]
-    session.run("pytest", str(TESTS_DIR / "unit"), *args)
-
-
-@nox.session(python=PRIMARY_PYTHON, name="tests_integration")
-def tests_integration(session: nox.Session) -> None:
-    """Run only integration tests under tests/integration/."""
-    session.install("-e", ".[dev]")
-    _install_framework(session)
-    args = session.posargs or ["-q"]
-    session.run("pytest", str(TESTS_DIR / "integration"), *args)
-
-
-@nox.session(python=PRIMARY_PYTHON, name="benchmark")
-def benchmark(session: nox.Session) -> None:
-    """Run benchmarks under tests/benchmarks/ (NOT in default run).
-
-    Must be invoked explicitly::
-
-        nox -s benchmark
-    """
-    session.install("-e", ".[dev]", "pytest-benchmark>=4.0")
-    _install_framework(session)
-    args = session.posargs or [str(TESTS_DIR / "benchmarks"), "-v"]
-    session.run("pytest", *args)
+    """The full suite with the coverage floor. For CI."""
+    _sync(session)
+    session.run("pytest", *COVERAGE_ARGS, *session.posargs)
 
 
 @nox.session(python=PRIMARY_PYTHON)
 def coverage(session: nox.Session) -> None:
-    """Run the full test suite under coverage and enforce the coverage gate.
-
-    The >90% threshold and branch measurement come from ``[tool.coverage]``
-    in ``pyproject.toml`` (``fail_under = 90``), so a single source of truth
-    drives both local runs and CI.
-    """
-    session.install("-e", ".[dev]", "coverage[toml]", "pytest-cov")
-    _install_framework(session)
-    args = session.posargs or [
-        "tests",
-        "--cov=lauren_logging",
-        "--cov-branch",
-        "--cov-report=term-missing",
-        "--ignore=tests/benchmarks",
-        "-q",
-    ]
-    session.run("pytest", *args)
+    """The full suite with terminal, XML and HTML reports. For CI."""
+    _sync(session)
+    session.run("pytest", *COVERAGE_ARGS, "--cov-report=html", *session.posargs)
 
 
-# ---------------------------------------------------------------------------
-# Lint / type-check
-# ---------------------------------------------------------------------------
-@nox.session(python=PRIMARY_PYTHON, reuse_venv=True)
-def lint(session: nox.Session) -> None:
-    """Run ruff against the package and tests.
-
-    Use ``nox -s lint -- --fix`` to auto-fix.
-    """
-    session.install("ruff==0.15.22")
-    extra = session.posargs or []
-    session.run("ruff", "check", "src", "tests", *extra)
-    session.run("ruff", "format", "--check", "src", "tests", external=False)
+@nox.session(python=PRIMARY_PYTHON)
+@nox.parametrize("lauren", [LAUREN_FLOOR])
+def tests_lauren(session: nox.Session, lauren: str) -> None:
+    """The full suite against the oldest supported lauren. For CI."""
+    _sync(session)
+    session.run_install("uv", "pip", "install", f"lauren=={lauren}", external=True)
+    try:
+        session.run("pytest", "-q", *session.posargs)
+    finally:
+        # The virtualenv is reused: put the locked version back.
+        _sync(session)
 
 
-@nox.session(python=PRIMARY_PYTHON, reuse_venv=True)
-def format(session: nox.Session) -> None:  # noqa: A001
-    """Auto-format the codebase with ruff."""
-    session.install("ruff==0.15.22")
-    session.run("ruff", "format", "src", "tests")
-    session.run("ruff", "check", "--fix", "src", "tests")
+@nox.session(python=SUPPORTED_PYTHONS)
+def tests_unit(session: nox.Session) -> None:
+    """Run ``tests/unit``, or the files given after ``--``, without coverage."""
+    _sync(session)
+    session.run("pytest", *(session.posargs or ["tests/unit"]))
 
 
-@nox.session(python=PRIMARY_PYTHON, reuse_venv=True)
-def typecheck(session: nox.Session) -> None:
-    """Run mypy over the lauren_logging package.
-
-    When a sibling ``lauren-framework`` checkout exists it is added to
-    ``MYPYPATH``: mypy cannot see the editable-install finder hook that
-    ``_install_framework`` uses, so without this it would report
-    ``Cannot find module named "lauren"`` in local dev (CI resolves
-    ``lauren>=1.0.0`` from PyPI and is unaffected).
-    """
-    session.install("-e", ".[dev]", "mypy>=1.10")
-    _install_framework(session)
-    if FRAMEWORK_SRC.exists():
-        session.env["MYPYPATH"] = str(FRAMEWORK_SRC)
-    args = session.posargs or ["src/lauren_logging"]
-    session.run("mypy", *args)
+@nox.session(python=SUPPORTED_PYTHONS)
+def tests_integration(session: nox.Session) -> None:
+    """Run ``tests/integration``, or the files given after ``--``, without coverage."""
+    _sync(session)
+    session.run("pytest", *(session.posargs or ["tests/integration"]))
 
 
-# ---------------------------------------------------------------------------
-# Documentation
-# ---------------------------------------------------------------------------
-@nox.session(python=PRIMARY_PYTHON, reuse_venv=True)
+@nox.session(python=PRIMARY_PYTHON)
 def docs(session: nox.Session) -> None:
-    """Build the documentation site into ./site (strict mode)."""
-    if DOCS_REQUIREMENTS.exists():
-        session.install("-r", str(DOCS_REQUIREMENTS))
-    else:
-        session.install("mkdocs>=1.6", "mkdocs-material>=9.5")
-    args = session.posargs or ["--strict"]
-    session.run("mkdocs", "build", *args)
-
-
-@nox.session(python=PRIMARY_PYTHON, reuse_venv=True, name="docs_serve")
-def docs_serve(session: nox.Session) -> None:
-    """Serve the docs locally with live reload at http://localhost:8000."""
-    if DOCS_REQUIREMENTS.exists():
-        session.install("-r", str(DOCS_REQUIREMENTS))
-    else:
-        session.install("mkdocs>=1.6", "mkdocs-material>=9.5")
-    session.run("mkdocs", "serve", *session.posargs)
-
-
-# ---------------------------------------------------------------------------
-# Build & release
-# ---------------------------------------------------------------------------
-def _clean_build_artifacts() -> None:
-    for path in (DIST_DIR, BUILD_DIR):
-        if path.exists():
-            shutil.rmtree(path)
-    for egg in ROOT.glob("*.egg-info"):
-        shutil.rmtree(egg)
-    for egg in (ROOT / "src").glob("*.egg-info"):
-        shutil.rmtree(egg)
+    """Build the documentation site; a warning is an error."""
+    _sync(session)
+    session.run("mkdocs", "build", "--strict", *session.posargs)
 
 
 @nox.session(python=PRIMARY_PYTHON)
 def build(session: nox.Session) -> None:
-    """Build wheel + sdist into ./dist."""
-    _clean_build_artifacts()
-    session.install("build>=1.2")
-    session.run("python", "-m", "build")
-    if DIST_DIR.exists():
-        session.log("Built artefacts:")
-        for art in sorted(DIST_DIR.iterdir()):
-            session.log(f"  {art.name}  ({art.stat().st_size} bytes)")
-
-
-@nox.session(python=PRIMARY_PYTHON, name="build_check")
-def build_check(session: nox.Session) -> None:
-    """Validate the built distributions with ``twine check``."""
-    if not DIST_DIR.exists() or not any(DIST_DIR.iterdir()):
-        session.error(
-            "dist/ is empty; run `nox -s build` first or chain them: "
-            "`nox -s build build_check`."
-        )
-    session.install("twine>=5.1")
-    session.run("twine", "check", *[str(p) for p in DIST_DIR.iterdir()])
-
-
-@nox.session(python=PRIMARY_PYTHON, name="release_test")
-def release_test(session: nox.Session) -> None:
-    """Upload wheel + sdist to TestPyPI.
-
-    Set ``TWINE_USERNAME=__token__`` and ``TWINE_PASSWORD=pypi-XXX``.
-    """
-    build(session)  # type: ignore[arg-type]
-    build_check(session)  # type: ignore[arg-type]
-    session.install("twine>=5.1")
-    session.log("Uploading to TestPyPI...")
-    session.run(
-        "twine",
-        "upload",
-        "--repository-url",
-        "https://test.pypi.org/legacy/",
-        *[str(p) for p in DIST_DIR.iterdir()],
-    )
+    """Build the wheel and the sdist into an empty ``dist/``."""
+    _build(session)
 
 
 @nox.session(python=PRIMARY_PYTHON)
-def release(session: nox.Session) -> None:
-    """Upload wheel + sdist to PyPI.
-
-    Refuses to run without an explicit ``--yes`` posarg::
-
-        nox -s release -- --yes
-    """
-    if "--yes" not in session.posargs:
-        session.error(
-            "Refusing to release without --yes. "
-            "Run: nox -s release -- --yes\n"
-            "Better: tag the commit and let CI publish via OIDC."
-        )
-    build(session)  # type: ignore[arg-type]
-    build_check(session)  # type: ignore[arg-type]
-    session.install("twine>=5.1")
-    session.log("Publishing to https://pypi.org/project/lauren-logging/ ...")
-    session.run("twine", "upload", *[str(p) for p in DIST_DIR.iterdir()])
+def build_check(session: nox.Session) -> None:
+    """Build, then validate the archives' metadata and contents."""
+    _sync(session)
+    _build(session)
+    archives = [
+        str(path)
+        for path in sorted(pathlib.Path("dist").iterdir())
+        if path.name.endswith((".whl", ".tar.gz"))
+    ]
+    session.run("twine", "check", "--strict", *archives)
+    session.run("python", "scripts/check_dist.py")
 
 
-# ---------------------------------------------------------------------------
-# Repository hygiene
-# ---------------------------------------------------------------------------
+@nox.session(python=PRIMARY_PYTHON)
+def prek(session: nox.Session) -> None:
+    """Every commit hook over the whole tree."""
+    _sync(session)
+    session.run("prek", "run", "--all-files", "--show-diff-on-failure")
+
+
 @nox.session(python=False)
 def clean(session: nox.Session) -> None:
-    """Remove build artefacts, caches, and the docs site."""
-    targets = [
-        BUILD_DIR,
-        DIST_DIR,
-        DOCS_BUILD_DIR,
-        ROOT / ".pytest_cache",
-        ROOT / ".mypy_cache",
-        ROOT / ".ruff_cache",
-        ROOT / ".coverage",
-        ROOT / "htmlcov",
-        ROOT / "coverage.xml",
-    ]
-    for path in targets:
-        if path.exists():
-            session.log(f"Removing {path.relative_to(ROOT)}")
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink()
-    for egg in ROOT.glob("*.egg-info"):
-        session.log(f"Removing {egg.relative_to(ROOT)}")
-        shutil.rmtree(egg)
-    removed = 0
-    for pycache in ROOT.rglob("__pycache__"):
-        if any(part in {".venv", "venv", ".nox"} for part in pycache.parts):
-            continue
-        shutil.rmtree(pycache)
-        removed += 1
-    if removed:
-        session.log(f"Removed {removed} __pycache__ directories")
-
-
-# ---------------------------------------------------------------------------
-# Convenience aggregator
-# ---------------------------------------------------------------------------
-@nox.session(python=False, name="ci")
-def ci(session: nox.Session) -> None:
-    """Run the full CI matrix locally (lint + tests + typecheck + docs)."""
-    sessions = ["lint", "tests", "typecheck", "docs"]
-    nox_bin = shutil.which("nox") or "nox"
-    for s in sessions:
-        session.log(f"--- nox -s {s} ---")
-        session.run(nox_bin, "-s", s, external=True)
-
-
-__all__ = [
-    "benchmark",
-    "build",
-    "build_check",
-    "ci",
-    "clean",
-    "coverage",
-    "docs",
-    "docs_serve",
-    "format",
-    "lint",
-    "release",
-    "release_test",
-    "tests",
-    "tests_integration",
-    "tests_unit",
-    "typecheck",
-]
+    """Remove build output, reports and caches."""
+    names = ("build", "dist", "htmlcov", "site", ".pytest_cache", ".ruff_cache")
+    for name in names:
+        shutil.rmtree(name, ignore_errors=True)
+    for name in (".coverage", "coverage.xml"):
+        pathlib.Path(name).unlink(missing_ok=True)

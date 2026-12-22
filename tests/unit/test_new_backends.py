@@ -166,7 +166,7 @@ class TestFanOutBackend:
         assert f.backends == (c,)
         # The tuple is read-only by virtue of being a tuple.
         with pytest.raises(AttributeError):
-            f.backends = (NullBackend(),)
+            f.backends = (NullBackend(),)  # ty: ignore[invalid-assignment]
 
 
 # ---------------------------------------------------------------------------

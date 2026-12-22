@@ -11,10 +11,10 @@ tests can assert on log output without redirecting stdout/stderr.
 
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterator
 
-from . import LogRecord
 from ..levels import LogLevel
+from . import LogRecord
 
 
 class NullBackend:
@@ -26,6 +26,9 @@ class NullBackend:
 
 class InMemoryBackend:
     """Captures records in memory. Use in tests.
+
+    Nothing is ever discarded, so memory grows with every record: do not use it
+    as the backend of a long-running service.
 
     Records are appended in emission order. Helpers are provided for
     the most common assertions (count by level, last message, find by
@@ -54,11 +57,11 @@ class InMemoryBackend:
     def clear(self) -> None:
         self.records.clear()
 
-    def __iter__(self) -> Iterable[LogRecord]:
+    def __iter__(self) -> Iterator[LogRecord]:
         return iter(self.records)
 
     def __len__(self) -> int:
         return len(self.records)
 
 
-__all__ = ["NullBackend", "InMemoryBackend"]
+__all__ = ["InMemoryBackend", "NullBackend"]

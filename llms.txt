@@ -1,0 +1,33 @@
+# lauren-logging
+
+> Structured logging for the Lauren web framework: an injectable logger, a processor pipeline, request-scoped context, a request-logging middleware and pluggable backends.
+
+Do NOT `pip install lauren-logging`: that PyPI name is held by an unrelated party and contains different code. Install from the repository (access required):
+
+    uv add "lauren-logging @ git+https://github.com/lauren-framework/lauren-logging"
+
+## Quick start
+
+    from lauren import LaurenFactory, module
+    from lauren_logging import LoggingConfig, LoggingModule, LoggingService
+    from lauren_logging.middleware import request_logging
+
+    @module(imports=[LoggingModule.for_root(LoggingConfig.for_development())])
+    class AppModule: ...
+
+    app = LaurenFactory.create(AppModule, global_middlewares=[request_logging()])
+
+Inject `LoggingService` into any provider or controller and call `log.info("message", key=value)`.
+
+## Key facts
+
+- Put `RedactSecrets()` after `ContextvarsProcessor()`; it only cleans what is already on the record.
+- `emit` blocks except in `QueueBackend`; wrap slow backends in it.
+- With lauren >= 1.14 bindings last until the request ends, background tasks included.
+- Errors inside logging go to stderr, not to the request (`propagate_uncaught=False` in tests).
+
+## Docs
+
+- [llms-full.txt](https://github.com/lauren-framework/lauren-logging/blob/main/llms-full.txt): complete API reference
+- [docs/](https://github.com/lauren-framework/lauren-logging/tree/main/docs): guides
+- [AGENTS.md](https://github.com/lauren-framework/lauren-logging/blob/main/AGENTS.md): rules for changing the repository

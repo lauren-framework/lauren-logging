@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from lauren_logging import (
     InMemoryBackend,
-    LogLevel,
     LoggingConfig,
     LoggingService,
+    LogLevel,
 )
 from lauren_logging.backends import ExceptionInfo
 

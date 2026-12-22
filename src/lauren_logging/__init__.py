@@ -34,13 +34,12 @@ Inject the service anywhere::
     class BillingService:
         def __init__(self, log: LoggingService) -> None: ...
 
-The library was built deliberately on top of lauren's *existing* DI
-primitives (function providers, module imports/exports) so it works
-with stock ``lauren>=1.0`` without any framework changes. See the
-README for the full feature tour.
+See the README for the full feature tour.
 """
 
 from __future__ import annotations
+
+from importlib.metadata import PackageNotFoundError, version
 
 from .backends import Backend, ExceptionInfo, LogRecord
 from .backends.console import ConsoleBackend
@@ -75,11 +74,9 @@ from .service import BoundLogger, LoggingService
 # reach them through their explicit submodule paths.
 
 try:
-    from importlib.metadata import version
-
     __version__ = version("lauren-logging")
-except Exception:
-    __version__ = "0.2.0"
+except PackageNotFoundError:  # a source tree that was never installed
+    __version__ = "0.0.0+unknown"
 
 __all__ = [
     # Module factory

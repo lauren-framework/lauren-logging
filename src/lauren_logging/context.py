@@ -1,48 +1,63 @@
 """Async-safe contextual logging via :mod:`contextvars`.
 
-The standard ``service.bind(...)`` returns a child object that
-handlers must thread manually. That works for synchronous, top-down
-codepaths but is awkward in async services where a request id set by
-middleware needs to surface on every log line *anywhere* in the
-request — even from deep helper functions that never received the
-logger.
+``service.bind(...)`` returns a child logger that has to be passed around. This
+module covers the other case: a request id set once by a middleware that must appear
+on every line logged anywhere in the request, including from helpers that never
+received a logger.
 
-This module solves that with a contextvar-keyed dict:
+* ``bind_context(request_id="abc", user_id=42)`` adds keys to the current task;
+* ``clear_context()`` removes every binding;
+* ``scope(...)`` binds for the duration of a ``with`` block;
+* :class:`~lauren_logging.ContextvarsProcessor` copies the bindings onto each record.
 
-* ``bind_context(request_id="abc", user_id=42)`` adds keys to the
-  current async task's context;
-* ``clear_context()`` empties it (typically called by middleware after
-  the request finishes, so the next request on the same worker
-  doesn't inherit stale state);
-* :class:`ContextvarsProcessor` (in :mod:`.processors.context`) reads
-  the dict and merges it into every emitted record's ``extra``.
+Lifetime
+--------
 
-Because :mod:`contextvars` is the standard library mechanism for
-async-task locals, the bindings naturally do the right thing under
-``asyncio.gather``, ``asyncio.create_task``, threadpool offloads via
-``run_in_executor``, and any other primitive that copies the current
-context. No magic, no globals — just the same pattern structlog and
-the OpenTelemetry SDK use.
+With lauren 1.14 or later, a binding made while serving a request belongs to that
+request. It is visible for as long as the framework works on the request (the
+handler, a streamed body, background tasks) and disappears when the request ends, so
+nothing has to clear it and the next request cannot see it. A binding made outside a
+request (at startup, in a script) lasts until it is reset or cleared.
+
+:mod:`contextvars` semantics apply: ``asyncio.create_task`` and worker threads start
+from a copy, so what they bind is not visible to the code that started them.
 """
 
 from __future__ import annotations
 
 import contextvars
+from collections.abc import Generator
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, NamedTuple
+
+from ._request_context import current_context, is_within
 
 
-# A single contextvar holds a *dict*. We could expose one var per key,
-# but that requires every caller to know the keys ahead of time.
-# Using a single dict keeps the surface generic — bindings are pure
-# free-form metadata — at the cost of one allocation per bind call,
-# which is negligible compared to the I/O the logger triggers.
-_LOG_CTX: contextvars.ContextVar[dict[str, Any]] = contextvars.ContextVar(
-    "lauren_logging_context", default={}
+class _Layer(NamedTuple):
+    """Bindings made on behalf of one request context (or of none)."""
+
+    #: Every visible binding, those inherited from ``below`` included.
+    values: dict[str, Any]
+    #: The framework context the bindings live and die with; ``None`` outside one.
+    owner: Any | None
+    #: What is visible again once ``owner`` is no longer current.
+    below: _Layer | None
+
+
+_LOG_CTX: contextvars.ContextVar[_Layer | None] = contextvars.ContextVar(
+    "lauren_logging_context", default=None
 )
 
 
-def bind_context(**kwargs: Any) -> contextvars.Token[dict[str, Any]]:
+def _visible() -> _Layer | None:
+    """The topmost layer whose owner is still being served."""
+    layer = _LOG_CTX.get()
+    while layer is not None and layer.owner is not None and not is_within(layer.owner):
+        layer = layer.below
+    return layer
+
+
+def bind_context(**kwargs: Any) -> contextvars.Token[Any]:
     """Add ``kwargs`` to the current task's logging context.
 
     Returns a :class:`contextvars.Token` that callers can pass to
@@ -61,12 +76,17 @@ def bind_context(**kwargs: Any) -> contextvars.Token[dict[str, Any]]:
     ``bind_context(b=2)`` results in ``{a: 1, b: 2}``. Re-binding the
     same key overwrites the previous value.
     """
-    current = _LOG_CTX.get()
-    merged = {**current, **kwargs}
-    return _LOG_CTX.set(merged)
+    layer = _visible()
+    owner = current_context()
+    if layer is None:
+        return _LOG_CTX.set(_Layer(dict(kwargs), owner, None))
+    # Same owner: replace the layer. A nested one (a background task, a mounted
+    # app): stack it, so the outer bindings survive when the inner work ends.
+    below = layer.below if layer.owner is owner else layer
+    return _LOG_CTX.set(_Layer({**layer.values, **kwargs}, owner, below))
 
 
-def reset_context(token: contextvars.Token[dict[str, Any]]) -> None:
+def reset_context(token: contextvars.Token[Any]) -> None:
     """Roll back the context to the state before ``token`` was created."""
     _LOG_CTX.reset(token)
 
@@ -76,7 +96,7 @@ def clear_context() -> None:
 
     Idempotent — calling it on an already-empty context is a no-op.
     """
-    _LOG_CTX.set({})
+    _LOG_CTX.set(None)
 
 
 def get_context() -> dict[str, Any]:
@@ -85,17 +105,18 @@ def get_context() -> dict[str, Any]:
     The returned dict is a shallow copy so callers cannot accidentally
     mutate the contextvar's stored value.
     """
-    return dict(_LOG_CTX.get())
+    layer = _visible()
+    return dict(layer.values) if layer is not None else {}
 
 
 @contextmanager
-def scope(**kwargs: Any) -> Iterator[None]:
+def scope(**kwargs: Any) -> Generator[None]:
     """Bind ``kwargs`` for the duration of the ``with`` block.
 
     Restores the previous context on exit, even if the block raised.
-    Most useful in synchronous helpers and tests; for request-scoped
-    middleware, prefer :func:`bind_context` + :func:`clear_context`
-    so the bindings persist across the whole async call tree.
+    It is an ordinary (not async) context manager: write ``with``, also inside
+    a coroutine. For bindings that should last for the whole request, use
+    :func:`bind_context`.
 
     Example::
 
@@ -113,8 +134,8 @@ def scope(**kwargs: Any) -> Iterator[None]:
 
 __all__ = [
     "bind_context",
-    "reset_context",
     "clear_context",
     "get_context",
+    "reset_context",
     "scope",
 ]
