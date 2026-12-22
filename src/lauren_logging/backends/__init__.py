@@ -6,10 +6,10 @@ concrete logging system (Python stdlib, structlog, an in-memory list
 for tests, ...). The :class:`LoggingService` does *not* know which
 backend it talks to — it only knows it received one through DI.
 
-Backends MUST be safe to call from any thread. Lauren's request
-dispatch is async and may invoke handlers from a thread pool, so a
-backend that takes a non-reentrant lock around stdout (the way our
-stdlib backend does) makes the whole stack thread-safe by default.
+Backends MUST be safe to call from any thread: lauren runs sync handlers
+in a thread pool. ``emit`` is also called from the event loop, so a
+backend that does slow I/O belongs behind a
+:class:`~lauren_logging.QueueBackend`.
 
 Each concrete backend is in its own module so the heavier imports
 (``structlog`` in particular) only fire when actually used.
@@ -19,9 +19,10 @@ from __future__ import annotations
 
 import traceback
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
+from .._render import safe_str
 from ..levels import LogLevel
 
 
@@ -43,17 +44,24 @@ class ExceptionInfo:
     cause: BaseException | None = None
 
     @classmethod
-    def from_exception(cls, exc: BaseException) -> "ExceptionInfo":
+    def from_exception(cls, exc: BaseException) -> ExceptionInfo:
         """Build a serialisable record from a live exception.
 
         ``traceback.format_exception`` walks the chained ``__cause__``
         and ``__context__`` for us, so the resulting string is the
         same the Python interpreter would print on an unhandled error.
+        Never raises: an exception whose own ``__str__`` is broken still
+        produces a record.
         """
-        tb_str = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+        try:
+            tb_str = "".join(
+                traceback.format_exception(type(exc), exc, exc.__traceback__)
+            )
+        except Exception:
+            tb_str = f"{type(exc).__qualname__}: {safe_str(exc)}"
         return cls(
             type=type(exc).__qualname__,
-            message=str(exc),
+            message=safe_str(exc),
             traceback=tb_str.rstrip(),
             cause=exc,
         )
@@ -85,7 +93,7 @@ class LogRecord:
     level: LogLevel
     message: str
     logger_name: str
-    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
     extra: dict[str, Any] = field(default_factory=dict)
     exc_info: BaseException | None = None
     # ``exception`` is the structured form populated by the service when
@@ -101,7 +109,7 @@ class LogRecord:
     trace_id: str | None = None
     span_id: str | None = None
 
-    def evolve(self, **changes: Any) -> "LogRecord":
+    def evolve(self, **changes: Any) -> LogRecord:
         """Return a copy with ``changes`` applied.
 
         Tiny convenience wrapper around :func:`dataclasses.replace`
@@ -119,9 +127,27 @@ class Backend(Protocol):
     Implementations only need to expose :meth:`emit`. The service is
     in charge of level filtering and tag merging, so backends stay
     minimal: take the record, write it.
+
+    Two methods are optional and called when present: ``flush()`` (when the
+    application shuts down) and ``close()`` (when a wrapping backend or
+    :meth:`LoggingService.close <lauren_logging.LoggingService.close>` closes).
     """
 
-    def emit(self, record: LogRecord) -> None: ...
+    def emit(self, record: LogRecord, /) -> None: ...
 
 
-__all__ = ["Backend", "LogRecord", "ExceptionInfo"]
+def flush_backend(backend: Backend) -> None:
+    """Call ``backend.flush()`` when it has one."""
+    flush = getattr(backend, "flush", None)
+    if callable(flush):
+        flush()
+
+
+def close_backend(backend: Backend) -> None:
+    """Call ``backend.close()`` when it has one."""
+    close = getattr(backend, "close", None)
+    if callable(close):
+        close()
+
+
+__all__ = ["Backend", "ExceptionInfo", "LogRecord"]

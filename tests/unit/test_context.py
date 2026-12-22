@@ -97,9 +97,8 @@ class TestScope:
 
     def test_scope_restores_on_exception(self):
         bind_context(outer=1)
-        with pytest.raises(RuntimeError):
-            with scope(inner=2):
-                raise RuntimeError("boom")
+        with pytest.raises(RuntimeError), scope(inner=2):
+            raise RuntimeError("boom")
         # The inner binding rolled back even though the block raised.
         assert get_context() == {"outer": 1}
 

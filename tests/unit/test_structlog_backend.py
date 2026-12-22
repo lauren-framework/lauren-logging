@@ -13,8 +13,8 @@ import pytest
 
 structlog = pytest.importorskip("structlog")
 
-from lauren_logging import LogLevel  # noqa: E402
-from lauren_logging.backends import LogRecord  # noqa: E402
+from lauren_logging import LogLevel
+from lauren_logging.backends import LogRecord
 
 
 def _record(
@@ -165,9 +165,9 @@ class TestStructlogBackend:
 
     def test_raises_import_error_when_structlog_missing(self, monkeypatch):
         """Backend raises a friendly ImportError if structlog is unavailable."""
-        from lauren_logging.backends.structlog_backend import StructlogBackend
-
         import builtins
+
+        from lauren_logging.backends.structlog_backend import StructlogBackend
 
         real_import = builtins.__import__
 
@@ -179,3 +179,55 @@ class TestStructlogBackend:
         monkeypatch.setattr(builtins, "__import__", fake_import)
         with pytest.raises(ImportError, match="lauren-logging\\[structlog\\]"):
             StructlogBackend()
+
+
+class TestStructlogRegressions:
+    """The application's structlog setup and the record's fields both survive."""
+
+    def setup_method(self):
+        structlog.reset_defaults()
+
+    def teardown_method(self):
+        structlog.reset_defaults()
+
+    def _capture(self) -> list[dict]:
+        captured: list[dict] = []
+
+        def capture(_, __, event_dict):
+            captured.append(dict(event_dict))
+            return ""
+
+        structlog.configure(processors=[capture])
+        return captured
+
+    def test_an_existing_configuration_is_not_overwritten(self):
+        from lauren_logging.backends.structlog_backend import StructlogBackend
+
+        captured = self._capture()
+        StructlogBackend().emit(_record("mine"))
+        assert captured[0]["event"] == "mine"
+
+    def test_name_trace_ids_and_an_event_key_are_kept(self):
+        from lauren_logging.backends.structlog_backend import StructlogBackend
+
+        captured = self._capture()
+        record = _record("m", event="user value").evolve(trace_id="t", span_id="s")
+        StructlogBackend().emit(record)
+        assert captured[0] == {
+            "event": "m",
+            "extra_event": "user value",
+            "logger": "test",
+            "trace_id": "t",
+            "span_id": "s",
+        }
+
+    def test_a_redacted_traceback_is_still_written(self):
+        from lauren_logging import RedactSecrets
+        from lauren_logging.backends.structlog_backend import StructlogBackend
+
+        captured = self._capture()
+        error = ValueError("password=hunter2 rejected")
+        StructlogBackend().emit(RedactSecrets()(_record("m").evolve(exc_info=error)))
+        assert "exc_info" not in captured[0]
+        assert "ValueError" in captured[0]["exception"]
+        assert "hunter2" not in captured[0]["exception"]

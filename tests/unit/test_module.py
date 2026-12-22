@@ -18,7 +18,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from lauren import (
     LaurenFactory,
     controller,
@@ -27,6 +26,7 @@ from lauren import (
     module,
 )
 from lauren.testing import TestClient
+
 from lauren_logging import (
     InMemoryBackend,
     LoggingConfig,
@@ -35,7 +35,6 @@ from lauren_logging import (
     LogLevel,
     StdlibBackend,
 )
-
 
 # ---------------------------------------------------------------------------
 # Static configuration

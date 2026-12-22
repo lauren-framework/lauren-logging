@@ -1,0 +1,13 @@
+# setuptools-scm offers every tracked file to the sdist, so everything that is not the
+# package or its metadata is removed here. scripts/check_dist.py verifies the result.
+include LICENSE README.md CHANGELOG.md pyproject.toml
+
+prune .github
+prune docs
+prune scripts
+prune skills
+prune tests
+exclude .* *.md *.txt *.yml noxfile.py uv.lock
+include LICENSE README.md CHANGELOG.md MANIFEST.in
+
+global-exclude __pycache__ *.py[cod] .DS_Store

@@ -9,9 +9,9 @@ import pytest
 from lauren_logging import (
     ContextvarsProcessor,
     InMemoryBackend,
-    LogLevel,
     LoggingConfig,
     LoggingService,
+    LogLevel,
     RateLimit,
     RedactSecrets,
     Sampler,
@@ -228,7 +228,7 @@ class TestRedactSecrets:
 class TestSampler:
     def test_rate_one_keeps_everything(self):
         s = Sampler(rate=1)
-        for i in range(10):
+        for _i in range(10):
             assert s(_record(level=LogLevel.DEBUG)) is not None
 
     def test_rate_n_keeps_one_per_n(self):
@@ -256,7 +256,7 @@ class TestSampler:
 class TestRateLimit:
     def test_first_burst_passes(self):
         rl = RateLimit(burst=3, per_second=0.001)  # ~no refill
-        for i in range(3):
+        for _i in range(3):
             assert rl(_record("same")) is not None
         # Bucket empty.
         assert rl(_record("same")) is None
@@ -275,12 +275,17 @@ class TestRateLimit:
         assert rl(_record("same", level=LogLevel.INFO)) is not None
         assert rl(_record("same", level=LogLevel.ERROR)) is not None
 
-    def test_refill_replenishes(self):
-        rl = RateLimit(burst=1, per_second=1000.0)  # extremely fast refill
+    def test_refill_replenishes(self, monkeypatch: pytest.MonkeyPatch):
+        now = 100.0
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        rl = RateLimit(burst=1, per_second=2.0)
         assert rl(_record("hi")) is not None
         assert rl(_record("hi")) is None  # immediately rate-limited
-        time.sleep(0.01)  # refill ~10 tokens
+        now += 0.25  # half a token
+        assert rl(_record("hi")) is None
+        now += 0.25  # the other half
         assert rl(_record("hi")) is not None
+        assert rl(_record("hi")) is None
 
     def test_lru_eviction(self):
         rl = RateLimit(burst=1, per_second=0.001, cache_size=2)

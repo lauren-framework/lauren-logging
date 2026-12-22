@@ -10,6 +10,11 @@ Auto-detects whether the target stream is a TTY and disables colour
 otherwise (so piping to a file or running under a non-interactive
 CI doesn't pollute the output with escape codes). Pass
 ``colour=True``/``False`` explicitly to override.
+
+One record is one line, plus an indented traceback when there is one.
+Control characters in the message, the keys and the values are written
+escaped (``\\n``, ``\\x1b``), so logged input can neither forge an entry nor
+send escape codes to the terminal.
 """
 
 from __future__ import annotations
@@ -18,9 +23,9 @@ import sys
 import threading
 from typing import Any, TextIO
 
-from . import LogRecord
+from .._render import format_pair, indented_block, one_line, write_text
 from ..levels import LogLevel
-
+from . import ExceptionInfo, LogRecord
 
 # 24-bit ANSI escapes. We use the 8-colour basic palette so the
 # output is readable on any reasonable terminal — including the
@@ -54,11 +59,11 @@ class ConsoleBackend:
     """
 
     __slots__ = (
-        "_stream",
         "_colour",
+        "_lock",
         "_show_logger",
         "_show_timestamp",
-        "_lock",
+        "_stream",
     )
 
     def __init__(
@@ -81,8 +86,7 @@ class ConsoleBackend:
     def emit(self, record: LogRecord) -> None:
         line = self._format(record)
         with self._lock:
-            self._stream.write(line)
-            self._stream.write("\n")
+            write_text(self._stream, line + "\n")
             self._stream.flush()
 
     # ------------------------------------------------------------------
@@ -105,10 +109,10 @@ class ConsoleBackend:
             parts.append(level_name)
 
         if self._show_logger:
-            logger = record.logger_name
+            logger = one_line(record.logger_name)
             parts.append(f"{_BOLD}{logger}{_RESET}" if c else logger)
 
-        parts.append(record.message)
+        parts.append(one_line(record.message))
 
         if record.extra:
             extras = " ".join(
@@ -118,15 +122,11 @@ class ConsoleBackend:
 
         line = " ".join(parts)
 
-        if record.exception is not None:
-            tb = record.exception.traceback
-            if c:
-                tb = f"{_LEVEL_COLOUR[LogLevel.ERROR]}{tb}{_RESET}"
-            line = f"{line}\n{tb}"
-        elif record.exc_info is not None:  # pragma: no cover - legacy path
-            from ..backends import ExceptionInfo
-
-            tb = ExceptionInfo.from_exception(record.exc_info).traceback
+        exception = record.exception
+        if exception is None and record.exc_info is not None:
+            exception = ExceptionInfo.from_exception(record.exc_info)
+        if exception is not None:
+            tb = indented_block(exception.traceback)
             if c:
                 tb = f"{_LEVEL_COLOUR[LogLevel.ERROR]}{tb}{_RESET}"
             line = f"{line}\n{tb}"
@@ -135,12 +135,7 @@ class ConsoleBackend:
 
 
 def _format_kv(k: str, v: Any, *, colour: bool) -> str:
-    # Quote string values that contain spaces so the field boundary
-    # is visually clear without forcing JSON syntax for everything.
-    if isinstance(v, str) and " " in v:
-        rendered = f"{k}={v!r}"
-    else:
-        rendered = f"{k}={v}"
+    rendered = format_pair(k, v)
     return f"{_DIM}{rendered}{_RESET}" if colour else rendered
 
 

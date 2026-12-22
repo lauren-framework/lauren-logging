@@ -40,7 +40,7 @@ class Processor(Protocol):
     and the backend.
     """
 
-    def __call__(self, record: LogRecord) -> LogRecord | None: ...
+    def __call__(self, record: LogRecord, /) -> LogRecord | None: ...
 
 
 # Re-export the built-in processors so users can write
@@ -64,11 +64,11 @@ except ImportError:  # pragma: no cover - exercised in the otel test path
 
 
 __all__ = [
-    "Processor",
     "ContextvarsProcessor",
-    "RedactSecrets",
+    "OpenTelemetryProcessor",
+    "Processor",
     "RateLimit",
+    "RedactSecrets",
     "Sampler",
     "TimestampProcessor",
-    "OpenTelemetryProcessor",
 ]

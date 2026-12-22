@@ -14,8 +14,7 @@ configuration in at compile time.
 Today lauren does not have first-class "dynamic modules", so under the
 hood we manufacture a fresh ``@module(...)``-decorated class per
 ``for_root`` call. That class declares the captured config as a
-function provider and re-exports it together with
-:class:`LoggingService`. Two consumers calling ``for_root`` in the
+function provider and exports :class:`LoggingService`. Two consumers calling ``for_root`` in the
 same process get two distinct module classes \u2014 which is exactly what
 we want, because their configurations may differ (think: an HTTP app
 plus a worker process sharing one codebase).
@@ -24,7 +23,8 @@ plus a worker process sharing one codebase).
 from __future__ import annotations
 
 import inspect
-from typing import Any, Callable, Iterable
+from collections.abc import Callable, Iterable
+from typing import Any
 
 from lauren import Scope, injectable, module
 
@@ -39,7 +39,7 @@ class LoggingModule:
     # methods below are classmethods so the call site reads like
     # ``LoggingModule.for_root(...)`` which mirrors NestJS's surface.
 
-    def __new__(cls) -> "LoggingModule":  # pragma: no cover - guard only
+    def __new__(cls) -> LoggingModule:  # pragma: no cover - guard only
         raise TypeError(
             "LoggingModule is a namespace, not a class. "
             "Call LoggingModule.for_root(...) instead."
@@ -109,19 +109,19 @@ class LoggingModule:
         ModuleCls.__qualname__ = "LoggingModule._ConfiguredLoggingModule"
         ModuleCls.__doc__ = (
             "Lauren module produced by LoggingModule.for_root(...). "
-            "Provides LoggingConfig and LoggingService. Both tokens are "
-            "exported, so any module importing this one may inject them."
+            "Exports LoggingService; the configuration is reachable as "
+            "LoggingService.config."
         )
         # Decorate. ``providers`` lists every concrete class lauren must
         # register; ``exports`` lists the tokens visible to importers.
-        # We export both LoggingConfig (so advanced users can introspect
-        # the resolved config) and LoggingService (the everyday handle).
+        # Only LoggingService is exported: lauren cannot export a token that a
+        # function provider declares through ``provides=``.
         # The framework's ``module()`` signature types ``providers`` as
         # ``list[type]``, but lauren's DI also accepts plain functions as
         # function-provider tokens (see ``normalise_provider_token``) —
         # hence the targeted ignore.
         return module(
-            providers=[_logging_config_factory, LoggingService],  # type: ignore[list-item]
+            providers=[_logging_config_factory, LoggingService],  # ty: ignore[invalid-argument-type]
             exports=[LoggingService],
         )(ModuleCls)
 
@@ -206,7 +206,7 @@ class LoggingModule:
                 inspect.Parameter.POSITIONAL_OR_KEYWORD,
                 annotation=tp,
             )
-            for name, tp in zip(param_names, inject_list)
+            for name, tp in zip(param_names, inject_list, strict=True)
         ]
         new_sig = inspect.Signature(parameters=params, return_annotation=LoggingConfig)
 
@@ -230,21 +230,11 @@ class LoggingModule:
         # Stamp the synthesized signature so lauren's introspection
         # (``inspect.signature`` plus ``get_type_hints`` walks) sees
         # the dependency annotations rather than the bare ``**kwargs``.
-        _logging_config_factory.__signature__ = new_sig  # type: ignore[attr-defined]
+        _logging_config_factory.__signature__ = new_sig  # ty: ignore[missing-attribute]
         _logging_config_factory.__annotations__ = {
-            **{n: t for n, t in zip(param_names, inject_list)},
+            **{n: t for n, t in zip(param_names, inject_list, strict=True)},
             "return": LoggingConfig,
         }
-        # Lauren's hint resolver walks frame globals to look up
-        # forward references; copy our package's symbols so the
-        # synthesized factory can resolve LoggingConfig if the user
-        # ever stringifies the annotation.
-        _logging_config_factory.__globals__.update(
-            {
-                "LoggingConfig": LoggingConfig,
-                **{tp.__name__: tp for tp in inject_list},
-            }
-        )
         injectable(scope=Scope.SINGLETON, provides=[LoggingConfig])(
             _logging_config_factory
         )
@@ -256,7 +246,7 @@ class LoggingModule:
             "Resolves LoggingConfig through a user factory at startup."
         )
         return module(
-            providers=[_logging_config_factory, LoggingService],  # type: ignore[list-item]
+            providers=[_logging_config_factory, LoggingService],  # ty: ignore[invalid-argument-type]
             imports=list(imports or []),
             exports=[LoggingService],
         )(ModuleCls)

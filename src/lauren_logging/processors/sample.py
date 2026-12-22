@@ -42,7 +42,7 @@ class Sampler:
             and always kept. Default: :attr:`LogLevel.WARN`.
     """
 
-    __slots__ = ("_rate", "_threshold", "_counter", "_lock")
+    __slots__ = ("_counter", "_lock", "_rate", "_threshold")
 
     def __init__(
         self,
@@ -91,11 +91,11 @@ class RateLimit:
     """
 
     __slots__ = (
-        "_burst",
-        "_per_second",
-        "_cache_size",
         "_buckets",
+        "_burst",
+        "_cache_size",
         "_lock",
+        "_per_second",
     )
 
     def __init__(
@@ -116,7 +116,7 @@ class RateLimit:
         self._cache_size = int(cache_size)
         # OrderedDict gives O(1) move-to-end so we can implement the
         # LRU eviction in constant time without pulling in functools.
-        self._buckets: "OrderedDict[tuple[Any, str, str], tuple[float, float]]" = (
+        self._buckets: OrderedDict[tuple[Any, str, str], tuple[float, float]] = (
             OrderedDict()
         )
         self._lock = threading.Lock()
@@ -147,4 +147,4 @@ class RateLimit:
             self._buckets.popitem(last=False)
 
 
-__all__ = ["Sampler", "RateLimit"]
+__all__ = ["RateLimit", "Sampler"]

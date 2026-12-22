@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+
 import pytest
 
 from lauren_logging import (
@@ -36,8 +38,8 @@ class TestLoggingConfigBasics:
 
     def test_frozen(self):
         cfg = LoggingConfig(backend=NullBackend())
-        with pytest.raises(Exception):
-            cfg.name = "other"  # type: ignore[misc]
+        with pytest.raises(FrozenInstanceError):
+            cfg.name = "other"  # ty: ignore[invalid-assignment]
 
     def test_invalid_backend_rejected(self):
         with pytest.raises((ValueError, TypeError)):
