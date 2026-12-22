@@ -275,12 +275,17 @@ class TestRateLimit:
         assert rl(_record("same", level=LogLevel.INFO)) is not None
         assert rl(_record("same", level=LogLevel.ERROR)) is not None
 
-    def test_refill_replenishes(self):
-        rl = RateLimit(burst=1, per_second=1000.0)  # extremely fast refill
+    def test_refill_replenishes(self, monkeypatch: pytest.MonkeyPatch):
+        now = 100.0
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        rl = RateLimit(burst=1, per_second=2.0)
         assert rl(_record("hi")) is not None
         assert rl(_record("hi")) is None  # immediately rate-limited
-        time.sleep(0.01)  # refill ~10 tokens
+        now += 0.25  # half a token
+        assert rl(_record("hi")) is None
+        now += 0.25  # the other half
         assert rl(_record("hi")) is not None
+        assert rl(_record("hi")) is None
 
     def test_lru_eviction(self):
         rl = RateLimit(burst=1, per_second=0.001, cache_size=2)
