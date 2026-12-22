@@ -219,9 +219,10 @@ def test_an_exception_without_secrets_stays_live():
 def test_redaction_time_is_linear_in_the_input(unit: str):
     def cost(size: int) -> float:
         record = _record(unit * (size // len(unit)))
-        started = time.process_time()
+        # Not ``process_time``: it advances in 16 ms steps on Windows.
+        started = time.perf_counter()
         RedactSecrets()(record)
-        return time.process_time() - started
+        return time.perf_counter() - started
 
     # 16 times the input: linear matching takes about 16 times as long, quadratic
     # matching 256 times. The limit is far from both, because a busy machine is noisy.
@@ -659,3 +660,134 @@ def test_prefix_applies_to_every_merged_key():
     with scope(tenant="t"):
         out = ContextvarsProcessor(prefix="ctx.")(_record(a=1))
     assert out.extra == {"ctx.tenant": "t", "a": 1}
+
+
+def _nested(depth: int) -> dict[str, Any]:
+    value: dict[str, Any] = {"password": "hunter2-secret"}
+    for _ in range(depth):
+        value = {"next": value}
+    return value
+
+
+def test_nesting_beyond_the_limit_is_cut_not_leaked():
+    redacted = RedactSecrets()(_record(data=_nested(500)))
+    assert redacted is not None
+    assert "hunter2" not in str(redacted.extra)
+
+
+def test_the_queue_accepts_cyclic_and_deep_values():
+    sink = InMemoryBackend()
+    queue = QueueBackend(sink)
+    cyclic: dict[str, Any] = {"a": 1}
+    cyclic["self"] = cyclic
+    queue.emit(_record(cyclic=cyclic, deep=_nested(500)))
+    queue.close()
+    [record] = sink.records
+    assert record.extra["cyclic"]["a"] == 1
+    assert record.extra["cyclic"]["self"] is not cyclic
+    assert "hunter2" not in str(record.extra["deep"])
+
+
+def test_file_json_includes_trace_ids(tmp_path: Any):
+    path = tmp_path / "app.log"
+    backend = FileBackend(path)
+    assert backend.path == path
+    backend.emit(_record().evolve(trace_id="t1", span_id="s1"))
+    backend.close()
+    line = json.loads(path.read_text(encoding="utf-8"))
+    assert (line["trace_id"], line["span_id"]) == ("t1", "s1")
+
+
+def test_logging_resumes_after_the_file_could_not_be_reopened(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+):
+    from lauren_logging.backends import file
+
+    path = tmp_path / "app.log"
+    backend = RotatingFileBackend(path, max_bytes=1, backups=1)
+    backend.emit(_record("first"))
+
+    def refuse(*_: Any) -> Any:
+        raise PermissionError("no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(file, "_open", refuse)
+        with pytest.raises(PermissionError):
+            backend.emit(_record("lost"))
+    backend.emit(_record("second"))
+    backend.close()
+    assert json.loads(path.read_text(encoding="utf-8"))["message"] == "second"
+
+
+def test_stdlib_flush_reaches_its_own_handler_only():
+    class Stream(io.StringIO):
+        flushed = 0
+
+        def flush(self) -> None:
+            self.flushed += 1
+
+    mine, other = Stream(), Stream()
+    first, second = StdlibBackend(stream=mine), StdlibBackend(stream=other)
+    first.emit(_record(name="flush.shared"))
+    second.emit(_record(name="flush.shared"))
+    before = (mine.flushed, other.flushed)
+    first.flush()
+    assert (mine.flushed, other.flushed) == (before[0] + 1, before[1])
+    first.close()
+    second.close()
+
+
+def test_stdlib_ignores_handlers_above_a_logger_that_does_not_propagate():
+    parent = logging.getLogger("isolated")
+    child = logging.getLogger("isolated.child")
+    above = logging.StreamHandler(io.StringIO())
+    parent.addHandler(above)
+    child.propagate = False
+    backend = StdlibBackend()
+    try:
+        backend.emit(_record(name="isolated.child"))
+        # Nobody above would see the record, so the backend attached a handler.
+        assert len(child.handlers) == 1
+    finally:
+        backend.close()
+        parent.removeHandler(above)
+    assert child.handlers == []
+
+
+def test_foreign_exceptions_are_in_the_json_line():
+    stream = io.StringIO()
+    backend = StdlibBackend(format="json", stream=stream)
+    backend.emit(_record("ours", name="foreign.json"))
+    try:
+        raise ValueError("theirs")
+    except ValueError:
+        logging.getLogger("foreign.json").exception("oops")
+    backend.close()
+    line = json.loads(stream.getvalue().splitlines()[-1])
+    assert line["message"] == "oops"
+    assert "ValueError: theirs" in line["exc_info"]
+
+
+def test_bound_and_child_loggers_cover_every_level():
+    service, backend = _service()
+    bound = service.bind(a=1).getChild("sub")
+    assert bound.is_enabled(LogLevel.DEBUG) is service.is_enabled(LogLevel.DEBUG)
+    service.verbose("v")
+    for name in ("debug", "verbose", "info", "warn", "error", "critical"):
+        getattr(bound, name)(name)
+    emitted = backend.records[-4:]
+    assert [r.level.name for r in emitted] == ["INFO", "WARN", "ERROR", "CRITICAL"]
+    assert {(r.logger_name, r.extra["a"]) for r in emitted} == {("lauren.sub", 1)}
+    with pytest.raises(ValueError, match="non-empty"):
+        bound.getChild("")
+    assert service.backend is backend
+
+
+def test_exceptions_in_colour_and_from_exc_info():
+    stream = io.StringIO()
+    ConsoleBackend(stream=stream, colour=True, show_timestamp=False).emit(
+        _record().evolve(exc_info=ValueError("late"))
+    )
+    out = stream.getvalue()
+    assert "ValueError: late" in out
+    assert out.rstrip("\n").endswith("\x1b[0m")

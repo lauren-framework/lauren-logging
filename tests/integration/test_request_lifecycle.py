@@ -361,9 +361,27 @@ def test_the_queue_is_flushed_when_the_app_shuts_down():
     class App:
         pass
 
+    app = LaurenFactory.create(App)
+    waiting: list[int] = []
+
+    async def serve() -> None:
+        # The ASGI lifespan protocol, as a server speaks it: ``TestClient`` only
+        # learned to run it after lauren 1.0.
+        inbox: asyncio.Queue[dict[str, str]] = asyncio.Queue()
+        outbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        scope = {"type": "lifespan", "asgi": {"version": "3.0"}, "state": {}}
+        server = asyncio.create_task(app(scope, inbox.get, outbox.put))
+        await inbox.put({"type": "lifespan.startup"})
+        assert (await outbox.get())["type"] == "lifespan.startup.complete"
+        await asyncio.to_thread(TestClient(app).get, "/")
+        waiting.append(queue.qsize)
+        await inbox.put({"type": "lifespan.shutdown"})
+        assert (await outbox.get())["type"] == "lifespan.shutdown.complete"
+        await server
+
     try:
-        with TestClient(LaurenFactory.create(App)) as client:
-            client.get("/")
+        asyncio.run(serve())
+        assert waiting[0] > 0, "nothing was left for the shutdown to flush"
         assert len(sink.records) == 10
     finally:
         queue.close()
