@@ -1,33 +1,56 @@
-# Context Binding
+# Context binding
 
-`lauren_logging` uses `contextvars` to propagate structured fields automatically across async boundaries.
-
-## API
+Bind a value once and every line logged by the current task carries it, provided the
+configuration has a `ContextvarsProcessor`.
 
 ```python
-from lauren_logging.context import bind_context, clear_context, get_context, scope
+from lauren_logging import bind_context, clear_context, get_context, scope
 
-# Bind fields to the current async context
-bind_context(request_id="abc123", user_id=42)
+bind_context(tenant="acme", user_id=42)
+assert get_context() == {"tenant": "acme", "user_id": 42}
 
-# Read current context
-ctx = get_context()  # {"request_id": "abc123", "user_id": 42}
+with scope(operation="charge"):  # an ordinary `with`, also inside a coroutine
+    assert get_context()["operation"] == "charge"
+assert "operation" not in get_context()
 
-# Scoped binding (async context manager — restores previous context on exit)
-async with scope(request_id="xyz"):
-    ...  # request_id="xyz" is bound here only
-
-# Clear all bound fields
 clear_context()
+assert get_context() == {}
 ```
 
-## With `ContextvarsProcessor`
+`bind_context()` returns a token; `reset_context(token)` undoes that one binding.
 
-Add `ContextvarsProcessor` to your config's processor list to have bound fields automatically merged into every log record:
+## How long a binding lasts
 
-```python
-from lauren_logging import LoggingConfig
-from lauren_logging.processors import ContextvarsProcessor
+With lauren 1.14 or later, a binding made while a request is served belongs to that
+request. It stays visible through the handler, a streamed response body and the request's
+background tasks, and is gone afterwards. You do not have to clear anything.
 
-cfg = LoggingConfig.for_development(processors=[ContextvarsProcessor()])
-```
+| Where you bind | Visible in | Until |
+|---|---|---|
+| a request (middleware, guard, handler) | the rest of the request, its stream and background tasks | the request ends |
+| a background task | that task | the task ends |
+| outside a request | the current task and tasks it starts | it is reset or cleared |
+
+With an older lauren there is no request context to attach to. `request_logging()` then
+removes its request id when the handler returns, before background tasks run, and your own
+bindings last as long as the task that made them.
+
+`contextvars` rules apply: a sync handler runs in a worker thread with a copy of the
+context, so what it binds is visible inside it but not to the middleware around it. The
+same is true for `asyncio.create_task()`.
+
+## What the processor adds
+
+With lauren 1.14 or later `ContextvarsProcessor` also adds, when known:
+
+| Field | Value |
+|---|---|
+| `request_id` | the framework's request id |
+| `route` | the route template, such as `/users/{id}` |
+| `trace_id` | from an inbound W3C `traceparent` header |
+
+This works for WebSocket gateways and jobs too, without any middleware. Turn it off with
+`ContextvarsProcessor(request_context=False)`.
+
+Fields already on the record (global tags, `bind()` tags, the call's own arguments) win over
+bindings, and bindings win over the request context.
