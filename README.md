@@ -24,10 +24,15 @@
 
 ---
 
-> [!WARNING]
-> **Do not run `pip install lauren-logging`.** That name on PyPI is currently held by an
-> unrelated party and contains different code. Install from this repository, as shown
-> under [Installation](#installation).
+> [!CAUTION]
+> **🛑 This project has moved into [`lauren`](https://pypi.org/project/lauren/). Never install `lauren-logging` from PyPI.**
+>
+> The PyPI package named `lauren-logging` is not ours, and we believe it is an attempted supply-chain attack. If you
+> installed it, uninstall it and rotate any secrets that environment could read.
+>
+> The code in this repository is built into `lauren` 1.15.0 and later: run `pip install "lauren>=1.15.0"`. Change `from lauren_logging import ...` to `from lauren.logging import ...`. Two names differ: `LogRecord` is now `LogEvent`, and `request_logging` is imported from `lauren.logging` directly.
+> See the [guide](https://github.com/lauren-framework/lauren-framework/blob/main/docs/guides/logging-pipeline.md). This
+> repository is archived and gets no more updates.
 
 ## For AI Agents & Coding Assistants
 

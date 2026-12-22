@@ -1,5 +1,7 @@
 # lauren-logging
 
+MOVED: this code is built into `lauren` 1.15.0 and later as `lauren.logging`. Use that. Never install `lauren-logging` from PyPI: that package is not ours.
+
 > Structured logging for the Lauren web framework: an injectable logger, a processor pipeline, request-scoped context, a request-logging middleware and pluggable backends.
 
 Do NOT `pip install lauren-logging`: that PyPI name is held by an unrelated party and contains different code. Install from the repository (access required):
