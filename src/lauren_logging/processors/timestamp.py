@@ -9,7 +9,7 @@ extras field rather than a top-level metadata slot.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from ..backends import LogRecord
 
@@ -30,7 +30,7 @@ class TimestampProcessor:
             for production aggregators.
     """
 
-    __slots__ = ("_key", "_format", "_utc")
+    __slots__ = ("_format", "_key", "_utc")
 
     def __init__(
         self,
@@ -51,7 +51,7 @@ class TimestampProcessor:
     def __call__(self, record: LogRecord) -> LogRecord:
         ts: datetime = record.timestamp
         if self._utc and ts.tzinfo is not None:
-            ts = ts.astimezone(timezone.utc)
+            ts = ts.astimezone(UTC)
         if self._format == "iso":
             value: object = ts.isoformat()
         elif self._format == "epoch":

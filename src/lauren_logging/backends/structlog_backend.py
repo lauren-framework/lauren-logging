@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from . import LogRecord
 from ..levels import LogLevel
+from . import LogRecord
 
 
 class StructlogBackend:
@@ -31,6 +31,9 @@ class StructlogBackend:
             to ``False`` to defer all configuration to the caller \u2014
             useful when the application already wires structlog at
             boot time and just wants this backend to call into it.
+            An application that has already configured structlog is left
+            alone either way, unless ``processors`` or ``wrapper_class``
+            is given.
         processors: Custom processor list passed to
             :func:`structlog.configure` when ``configure=True``.
             Ignored when ``configure=False``.
@@ -62,6 +65,10 @@ class StructlogBackend:
             return
         import structlog
 
+        explicit = self._processors is not None or self._wrapper_class is not None
+        if structlog.is_configured() and not explicit:
+            self._configured = True
+            return
         procs = self._processors or [
             structlog.contextvars.merge_contextvars,
             structlog.processors.add_log_level,
@@ -95,9 +102,21 @@ class StructlogBackend:
             LogLevel.CRITICAL: "critical",
         }.get(record.level, "info")
         method = getattr(bound, method_name)
-        kwargs = dict(record.extra)
+        # ``event`` is the name of structlog's own message parameter.
+        kwargs = {
+            ("extra_event" if key == "event" else str(key)): value
+            for key, value in record.extra.items()
+        }
+        kwargs.setdefault("logger", record.logger_name)
+        if record.trace_id is not None:
+            kwargs.setdefault("trace_id", record.trace_id)
+        if record.span_id is not None:
+            kwargs.setdefault("span_id", record.span_id)
         if record.exc_info is not None:
             kwargs["exc_info"] = record.exc_info
+        elif record.exception is not None:
+            # Redacted: the live exception was removed, the clean text was kept.
+            kwargs["exception"] = record.exception.traceback
         method(record.message, **kwargs)
 
 

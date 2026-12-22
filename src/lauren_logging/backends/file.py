@@ -8,42 +8,30 @@ a proper aggregator.
 
 Both backends serialise writes through an internal lock so concurrent
 emits from multiple threads don't interleave bytes inside a single
-line. The lock is per-instance; two backends pointed at the same
-path *will* race, so don't do that.
+line. The lock is per-instance: give each :class:`RotatingFileBackend`
+its own path, also across worker processes, because two of them would
+rename the file under each other.
+
+``emit`` writes and flushes before it returns, which blocks the event
+loop for as long as the disk takes. Wrap the backend in a
+:class:`~lauren_logging.QueueBackend` to move that to a thread.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import threading
 from pathlib import Path
-from typing import Any
+from typing import TextIO
 
+from .._render import Warner, dumps, record_payload, safe_str
 from . import LogRecord
 
 
-def _record_to_dict(record: LogRecord) -> dict[str, Any]:
-    """Serialize a record to a JSON-friendly dict."""
-    payload: dict[str, Any] = {
-        "ts": record.timestamp.isoformat(),
-        "level": record.level.name.lower(),
-        "logger": record.logger_name,
-        "message": record.message,
-    }
-    for k, v in record.extra.items():
-        # Avoid clobbering the payload's reserved keys.
-        if k in payload:
-            payload[f"extra_{k}"] = v
-        else:
-            payload[k] = v
-    if record.trace_id is not None:
-        payload.setdefault("trace_id", record.trace_id)
-    if record.span_id is not None:
-        payload.setdefault("span_id", record.span_id)
-    if record.exception is not None:
-        payload["exception"] = record.exception.to_dict()
-    return payload
+def _open(path: Path, encoding: str) -> TextIO:
+    # ``newline="\n"`` keeps the byte count exact on Windows, and
+    # ``backslashreplace`` writes a lone surrogate instead of raising.
+    return open(path, "a", encoding=encoding, errors="backslashreplace", newline="\n")
 
 
 class FileBackend:
@@ -58,7 +46,7 @@ class FileBackend:
             human-readable Japanese / emoji output.
     """
 
-    __slots__ = ("_path", "_encoding", "_ensure_ascii", "_lock", "_fp")
+    __slots__ = ("_encoding", "_ensure_ascii", "_fp", "_lock", "_path")
 
     def __init__(
         self,
@@ -75,18 +63,14 @@ class FileBackend:
         self._lock = threading.Lock()
         # Open eagerly so a misconfigured path fails loudly at boot
         # rather than on the first emit.
-        self._fp = open(p, "a", encoding=encoding)
+        self._fp = _open(p, encoding)
 
     def emit(self, record: LogRecord) -> None:
-        line = json.dumps(
-            _record_to_dict(record),
-            default=str,
-            ensure_ascii=self._ensure_ascii,
-            separators=(",", ":"),
-        )
+        line = dumps(record_payload(record), ensure_ascii=self._ensure_ascii)
         with self._lock:
-            self._fp.write(line)
-            self._fp.write("\n")
+            if self._fp.closed:
+                return  # logged during teardown, after close()
+            self._fp.write(line + "\n")
             self._fp.flush()
 
     def close(self) -> None:
@@ -117,13 +101,15 @@ class RotatingFileBackend:
     """
 
     __slots__ = (
-        "_path",
-        "_max_bytes",
         "_backups",
+        "_closed",
         "_encoding",
-        "_lock",
         "_fp",
+        "_lock",
+        "_max_bytes",
+        "_path",
         "_size",
+        "_warner",
     )
 
     def __init__(
@@ -145,34 +131,35 @@ class RotatingFileBackend:
         self._backups = int(backups)
         self._encoding = encoding
         self._lock = threading.Lock()
-        self._fp = open(p, "a", encoding=encoding)
-        # Track size in memory so we don't ``os.stat`` on every emit.
-        # Initialise from the file size at open so an existing partial
-        # file rotates at the right moment.
-        try:
-            self._size = p.stat().st_size
-        except FileNotFoundError:  # pragma: no cover
-            self._size = 0
+        self._closed = False
+        self._warner = Warner()
+        self._open_locked()
+
+    def _open_locked(self) -> None:
+        self._fp = _open(self._path, self._encoding)
+        # Tracked in memory so that emit() does not stat the file every time;
+        # an existing file counts towards the threshold.
+        self._size = os.fstat(self._fp.fileno()).st_size
 
     def emit(self, record: LogRecord) -> None:
-        line = json.dumps(
-            _record_to_dict(record),
-            default=str,
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        encoded = (line + "\n").encode(self._encoding)
+        line = dumps(record_payload(record)) + "\n"
+        size = len(line.encode(self._encoding, "backslashreplace"))
         with self._lock:
-            if self._size + len(encoded) > self._max_bytes and self._size > 0:
+            if self._closed:
+                return  # logged during teardown, after close()
+            if self._fp.closed:
+                # An earlier rotation could not reopen the file: try again.
+                self._open_locked()
+            if self._size + size > self._max_bytes and self._size > 0:
                 self._rotate_locked()
             self._fp.write(line)
-            self._fp.write("\n")
             self._fp.flush()
-            self._size += len(encoded)
+            self._size += size
 
     def close(self) -> None:
         """Flush and close. Idempotent."""
         with self._lock:
+            self._closed = True
             if not self._fp.closed:
                 self._fp.flush()
                 self._fp.close()
@@ -182,27 +169,38 @@ class RotatingFileBackend:
     def _rotate_locked(self) -> None:
         # Called under ``self._lock``.
         self._fp.close()
-        # Roll generations: log.4 -> log.5, log.3 -> log.4, …
-        for i in range(self._backups, 0, -1):
-            src = self._path.with_name(self._path.name + f".{i}")
-            dst = self._path.with_name(self._path.name + f".{i + 1}")
-            if i == self._backups and src.exists():
-                src.unlink()
-                continue
+        failed = False
+        try:
+            self._shift_generations()
+        except OSError as exc:
+            # Permissions, or a reader holding the file on Windows. Keep logging to
+            # the current file rather than losing records.
+            failed = True
+            self._warner.warn(
+                "rotate",
+                f"RotatingFileBackend could not rotate {self._path}: {safe_str(exc)}",
+            )
+        self._open_locked()
+        if failed:
+            # Retry after another ``max_bytes``, not on every record: each attempt
+            # may shift the older generations and discard one.
+            self._size = 0
+
+    def _shift_generations(self) -> None:
+        if self._backups == 0:
+            self._path.unlink(missing_ok=True)
+            return
+        # log.4 -> log.5, ..., log.1 -> log.2, log -> log.1. ``os.replace``
+        # overwrites, which is what discards the oldest one.
+        for i in range(self._backups - 1, 0, -1):
+            src = self._generation(i)
             if src.exists():
-                src.rename(dst)
-        # Then log -> log.1
-        if self._backups >= 1:
-            target = self._path.with_name(self._path.name + ".1")
-            if target.exists():
-                target.unlink()
-            self._path.rename(target)
-        else:
-            # No backups requested: just truncate.
-            self._path.unlink()
-        # Re-open the active path.
-        self._fp = open(self._path, "a", encoding=self._encoding)
-        self._size = 0
+                os.replace(src, self._generation(i + 1))
+        if self._path.exists():
+            os.replace(self._path, self._generation(1))
+
+    def _generation(self, index: int) -> Path:
+        return self._path.with_name(f"{self._path.name}.{index}")
 
 
 __all__ = ["FileBackend", "RotatingFileBackend"]

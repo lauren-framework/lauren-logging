@@ -10,39 +10,37 @@ on a daemon thread.
 Behaviour
 ---------
 
-* :meth:`emit` runs in O(1) — it puts the record on the queue and
-  returns. The handler thread is free to continue.
+* :meth:`emit` copies the containers in the record, puts it on the queue
+  and returns. The copy means that a dict the caller changes afterwards
+  is written as it was when it was logged.
 * A single drainer thread pulls records and forwards them to the
-  wrapped backend. Slow downstream I/O therefore never blocks
-  request processing.
-* When the queue is full, :meth:`emit` either drops the record
-  (default; preserves liveness) or blocks for up to
-  ``put_timeout`` seconds (set ``put_timeout=None`` for unbounded
-  blocking — only sensible in batch jobs).
-* :meth:`flush` blocks until the drainer has caught up.
-* :meth:`close` flushes then stops the drainer thread cleanly.
-  Idempotent — safe to call multiple times.
-* The underlying queue uses :class:`queue.Queue`, so the producer
-  and consumer can run on different threads without races.
-
-Pair with :func:`@app.on_shutdown` so the framework drains the queue
-during graceful shutdown — example in the README.
+  wrapped backend, in order.
+* When the queue is full, the *new* record is dropped and counted in
+  :attr:`dropped` (default), or :meth:`emit` blocks for up to
+  ``put_timeout`` seconds. Blocking stops the event loop when ``emit`` is
+  called from a coroutine, so ``drop_on_full=False`` is for batch jobs.
+* :meth:`flush` blocks until the drainer has caught up. The
+  :class:`~lauren_logging.LoggingService` calls it when the application
+  shuts down, and an ``atexit`` hook closes a backend that is still open
+  when the interpreter exits (waiting up to five seconds).
+* :meth:`close` drains, stops the thread and closes the wrapped backend.
+* After ``os.fork`` (a pre-forking server that loads the app first) the
+  child starts its own queue and thread on its first record; threads do
+  not survive a fork.
 """
 
 from __future__ import annotations
 
+import atexit
+import os
 import queue
-import sys
 import threading
+import time
+import weakref
 from typing import Any
 
-from . import Backend, LogRecord
-
-
-# Sentinel for "drainer should stop". Using a unique singleton (rather
-# than ``None``) keeps the type of records on the queue homogeneous —
-# the drainer only has to discriminate against ``_STOP``.
-_STOP: Any = object()
+from .._render import Warner, safe_str, snapshot
+from . import Backend, LogRecord, close_backend, flush_backend
 
 
 class QueueBackend:
@@ -58,7 +56,7 @@ class QueueBackend:
             that a hung downstream doesn't eat memory.
         drop_on_full: When ``True`` (default), records arriving on
             a full queue are discarded; a counter is incremented
-            and the operator is warned via stderr. ``False`` makes
+            and the operator is warned once via stderr. ``False`` makes
             :meth:`emit` block instead.
         put_timeout: When ``drop_on_full`` is ``False``, how long
             :meth:`emit` waits for queue space before raising
@@ -66,15 +64,19 @@ class QueueBackend:
     """
 
     __slots__ = (
-        "_wrapped",
-        "_queue",
-        "_drop_on_full",
-        "_put_timeout",
-        "_dropped",
-        "_thread",
-        "_stop_evt",
+        "__weakref__",
         "_closed",
-        "_warned_full",
+        "_drop_on_full",
+        "_dropped",
+        "_lock",
+        "_max_queue",
+        "_pid",
+        "_put_timeout",
+        "_queue",
+        "_stop_evt",
+        "_thread",
+        "_warner",
+        "_wrapped",
     )
 
     def __init__(
@@ -88,18 +90,26 @@ class QueueBackend:
         if max_queue < 1:
             raise ValueError("QueueBackend.max_queue must be >= 1")
         self._wrapped = wrapped
-        self._queue: queue.Queue = queue.Queue(maxsize=max_queue)
+        self._max_queue = int(max_queue)
         self._drop_on_full = bool(drop_on_full)
         self._put_timeout = put_timeout
         self._dropped = 0
         self._closed = False
-        self._warned_full = False
+        self._start()
+        _OPEN.add(self)
+
+    def _start(self) -> None:
+        """Create the queue, its lock and the drainer thread for this process."""
+        self._pid = os.getpid()
+        self._lock = threading.Lock()
+        self._warner = Warner()
+        self._queue: queue.Queue[Any] = queue.Queue(maxsize=self._max_queue)
         self._stop_evt = threading.Event()
-        # Daemon=True so the drainer doesn't block interpreter exit if
-        # the application forgot to call ``close()``. Records still in
-        # flight at exit are lost — closing explicitly avoids that.
+        # Daemon, so that a stuck sink cannot keep the interpreter alive; the
+        # ``atexit`` hook below gives it a bounded time to drain.
         self._thread = threading.Thread(
             target=self._drain,
+            args=(self._queue, self._stop_evt),
             name=f"lauren-logging-queue-{id(self):x}",
             daemon=True,
         )
@@ -109,23 +119,26 @@ class QueueBackend:
 
     def emit(self, record: LogRecord) -> None:
         if self._closed:
-            # After close(), silently discard so late-firing log calls
-            # during teardown don't raise.
+            # After close(), discard so late-firing log calls during teardown
+            # don't raise.
             return
+        if self._pid != os.getpid():
+            # Forked: the parent's thread is not here, and its locks may have been
+            # held at the moment of the fork. Its queued records are the parent's.
+            self._start()
+        record = record.evolve(extra=snapshot(record.extra))
         if self._drop_on_full:
             try:
                 self._queue.put_nowait(record)
             except queue.Full:
-                self._dropped += 1
-                if not self._warned_full:
-                    self._warned_full = True
-                    print(
-                        f"[lauren-logging] QueueBackend full "
-                        f"({self._queue.maxsize} records); dropping. "
-                        f"Subsequent drops are counted silently — "
-                        f"see QueueBackend.dropped.",
-                        file=sys.stderr,
-                    )
+                with self._lock:
+                    self._dropped += 1
+                self._warner.warn(
+                    "full",
+                    f"QueueBackend full ({self._max_queue} records); dropping. "
+                    "Subsequent drops are counted silently — "
+                    "see QueueBackend.dropped.",
+                )
         else:
             # ``put`` raises queue.Full on timeout; let it bubble so
             # callers configured for backpressure see the failure.
@@ -134,46 +147,53 @@ class QueueBackend:
     def flush(self, timeout: float | None = 5.0) -> bool:
         """Block until the queue is drained (or timeout elapses).
 
-        Returns ``True`` when the queue actually emptied within the
-        timeout, ``False`` otherwise. Callers concerned with delivery
-        guarantees should always check the return value before
-        proceeding to ``close``.
+        Returns ``True`` when every record queued so far was forwarded
+        within the timeout, ``False`` otherwise. ``None`` waits forever.
         """
-        # ``Queue.join`` blocks until ``task_done`` has been called for
-        # every put. The drainer calls task_done after each successful
-        # forward, so this gives us "all currently-queued records have
-        # been forwarded".
-        return _join_with_timeout(self._queue, timeout)
+        if self._pid != os.getpid():
+            return True  # forked and nothing logged since: nothing is ours
+        if not _join(self._queue, timeout):
+            return False
+        flush_backend(self._wrapped)
+        return True
 
     def close(self, *, drain_timeout: float | None = 5.0) -> None:
-        """Stop the drainer thread cleanly.
+        """Drain the queue, stop the thread and close the wrapped backend.
 
-        Idempotent. Calling :meth:`close` after the queue has emptied
-        is the right shape for a process-shutdown hook::
-
-            @app.on_shutdown
-            async def stop_logging():
-                queue_backend.close(drain_timeout=10.0)
+        Idempotent. Records that could not be written within
+        ``drain_timeout`` seconds are lost and added to :attr:`dropped`; the
+        wrapped backend is then left open, because the thread is still using it.
         """
-        if self._closed:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        _OPEN.discard(self)
+        if self._pid != os.getpid():
             return
-        self._closed = True
-        # First, give the drainer a chance to finish what's already
-        # queued before we shove the stop sentinel on top.
-        _join_with_timeout(self._queue, drain_timeout)
-        # Tell the drainer to exit — it picks up the sentinel from
-        # the queue, calls task_done, and falls out of the loop.
-        try:
-            self._queue.put_nowait(_STOP)
-        except queue.Full:
-            # Best-effort: set the event flag so the drainer exits
-            # next time it wakes from a get-timeout.
-            self._stop_evt.set()
+        _join(self._queue, drain_timeout)
+        self._stop_evt.set()
         self._thread.join(timeout=drain_timeout)
+        lost = 0
+        while True:
+            try:
+                self._queue.get_nowait()
+            except queue.Empty:
+                break
+            self._queue.task_done()
+            lost += 1
+        if lost:
+            with self._lock:
+                self._dropped += lost
+            self._warner.warn(
+                "lost", f"QueueBackend closed with {lost} records unwritten"
+            )
+        if not self._thread.is_alive():
+            close_backend(self._wrapped)
 
     @property
     def dropped(self) -> int:
-        """Count of records discarded because the queue was full."""
+        """Records discarded: the queue was full, or close() ran out of time."""
         return self._dropped
 
     @property
@@ -182,51 +202,48 @@ class QueueBackend:
 
     # ------------------------------------------------------------------
 
-    def _drain(self) -> None:
-        while not self._stop_evt.is_set():
+    def _drain(self, records: queue.Queue[Any], stop: threading.Event) -> None:
+        # The queue and event are arguments, not attributes: after a fork the
+        # attributes belong to the child's replacement thread.
+        while not stop.is_set():
             try:
-                # Non-zero timeout so a never-emitting application
-                # still notices a stop_evt set externally.
-                item = self._queue.get(timeout=0.5)
+                item = records.get(timeout=0.1)
             except queue.Empty:
                 continue
             try:
-                if item is _STOP:
-                    return
-                try:
-                    self._wrapped.emit(item)
-                except Exception as exc:
-                    # Match the parent service's stance: never crash
-                    # the drainer thread because of a misbehaving
-                    # backend. Print once per failure type.
-                    print(
-                        f"[lauren-logging] QueueBackend wrapped "
-                        f"{type(self._wrapped).__name__} failed: "
-                        f"{type(exc).__name__}: {exc}",
-                        file=sys.stderr,
-                    )
+                self._wrapped.emit(item)
+            except Exception as exc:
+                # A misbehaving sink must not end the drainer thread.
+                self._warner.warn(
+                    ("emit", type(exc)),
+                    f"QueueBackend wrapped {type(self._wrapped).__name__} failed: "
+                    f"{type(exc).__name__}: {safe_str(exc)}. "
+                    "Further failures of this kind are silent.",
+                )
             finally:
-                self._queue.task_done()
+                records.task_done()
 
 
-def _join_with_timeout(q: "queue.Queue", timeout: float | None) -> bool:
-    """``Queue.join`` with a timeout.
+def _join(q: queue.Queue[Any], timeout: float | None) -> bool:
+    """``Queue.join()`` with a timeout, without a helper thread."""
+    deadline = None if timeout is None else time.monotonic() + timeout
+    with q.all_tasks_done:
+        while q.unfinished_tasks:
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                return False
+            q.all_tasks_done.wait(remaining)
+    return True
 
-    Standard library's ``Queue.join`` is unbounded; ours wraps it in a
-    short-lived helper thread that lets us fall through after
-    ``timeout`` seconds.
-    """
-    if timeout is None:
-        q.join()
-        return True
-    done = threading.Event()
 
-    def _waiter() -> None:
-        q.join()
-        done.set()
+#: Backends to drain at interpreter exit.
+_OPEN: weakref.WeakSet[QueueBackend] = weakref.WeakSet()
 
-    threading.Thread(target=_waiter, daemon=True).start()
-    return done.wait(timeout)
+
+@atexit.register
+def _close_open_backends() -> None:
+    for backend in list(_OPEN):
+        backend.close()
 
 
 __all__ = ["QueueBackend"]

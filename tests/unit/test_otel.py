@@ -12,7 +12,7 @@ otel = pytest.importorskip("opentelemetry")
 trace = pytest.importorskip("opentelemetry.trace")
 sdk_trace = pytest.importorskip("opentelemetry.sdk.trace")
 
-from lauren_logging import InMemoryBackend, LogLevel, LoggingConfig, LoggingService
+from lauren_logging import InMemoryBackend, LoggingConfig, LoggingService, LogLevel
 from lauren_logging.backends import LogRecord
 from lauren_logging.processors.otel import OpenTelemetryProcessor
 

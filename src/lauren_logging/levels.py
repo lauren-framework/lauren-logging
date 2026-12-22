@@ -29,7 +29,7 @@ class LogLevel(int, enum.Enum):
     SILENT = 100
 
     @classmethod
-    def parse(cls, value: "str | int | LogLevel") -> "LogLevel":
+    def parse(cls, value: str | int | LogLevel) -> LogLevel:
         """Accept a level expressed as enum, int, or case-insensitive string.
 
         Unknown values fall back to :attr:`INFO` rather than raising.

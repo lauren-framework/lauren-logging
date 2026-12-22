@@ -9,9 +9,9 @@ import pytest
 from lauren_logging import (
     ContextvarsProcessor,
     InMemoryBackend,
-    LogLevel,
     LoggingConfig,
     LoggingService,
+    LogLevel,
     RateLimit,
     RedactSecrets,
     Sampler,
@@ -228,7 +228,7 @@ class TestRedactSecrets:
 class TestSampler:
     def test_rate_one_keeps_everything(self):
         s = Sampler(rate=1)
-        for i in range(10):
+        for _i in range(10):
             assert s(_record(level=LogLevel.DEBUG)) is not None
 
     def test_rate_n_keeps_one_per_n(self):
@@ -256,7 +256,7 @@ class TestSampler:
 class TestRateLimit:
     def test_first_burst_passes(self):
         rl = RateLimit(burst=3, per_second=0.001)  # ~no refill
-        for i in range(3):
+        for _i in range(3):
             assert rl(_record("same")) is not None
         # Bucket empty.
         assert rl(_record("same")) is None
